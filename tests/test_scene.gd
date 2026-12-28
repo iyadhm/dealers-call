@@ -1,0 +1,436 @@
+extends SceneTree
+## Headless integration test for main.tscn: wires the real scene, HUD, timers,
+## 3D cards, deck shuffle/deal, top-down showdown theatre, dealer marker, audio
+## and settings together and drives the game through HUD hotkeys and menu controls.
+## Run: godot --headless --path <project> --script res://tests/test_scene.gd
+
+const CFG_PATH := "user://dealers_call_settings.cfg"
+
+var _failures: int = 0
+var _checks: int = 0
+var _current: String = "scene"
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func check(condition: bool, message: String) -> void:
+	_checks += 1
+	if not condition:
+		_failures += 1
+		print("  FAIL [%s]: %s" % [_current, message])
+
+
+func expect_eq(actual: Variant, expected: Variant, message: String) -> void:
+	_checks += 1
+	if actual != expected:
+		_failures += 1
+		print("  FAIL [%s]: %s (expected %s, got %s)" % [_current, message, str(expected), str(actual)])
+
+
+func _key(code: Key) -> InputEventKey:
+	var ev := InputEventKey.new()
+	ev.keycode = code
+	ev.physical_keycode = code
+	ev.pressed = true
+	return ev
+
+
+func _find_seed(seats: int, wanted_dealer: int) -> int:
+	for s in range(1, 3000):
+		var c := GameController.new()
+		c.start_match(seats, s)
+		if c.dealer_index == wanted_dealer:
+			return s
+	return -1
+
+
+func _set_hand(c: GameController, index: int, cards: Array) -> void:
+	c.players[index].hand.clear()
+	for card in cards:
+		c.players[index].hand.append(int(card))
+
+
+func _wait(seconds: float) -> void:
+	await create_timer(seconds).timeout
+
+
+func _wait_until(condition: Callable, timeout: float) -> bool:
+	var waited: float = 0.0
+	while waited < timeout:
+		if condition.call():
+			return true
+		await create_timer(0.1).timeout
+		waited += 0.1
+	return bool(condition.call())
+
+
+func _run() -> void:
+	# Preserve any real user settings file touched by the settings round-trip test.
+	var had_cfg: bool = FileAccess.file_exists(CFG_PATH)
+	var original_cfg: String = ""
+	if had_cfg:
+		original_cfg = FileAccess.get_file_as_string(CFG_PATH)
+
+	var scene: PackedScene = load("res://main.tscn")
+	var main = scene.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var c: GameController = main.controller
+	var hud = main.hud
+
+	# -----------------------------------------------------------------------
+	_current = "boot_and_initial_deal_animation"
+	# -----------------------------------------------------------------------
+	check(c != null, "controller exists")
+	check(hud != null, "hud exists")
+	check(main.room != null, "room exists")
+	check(main.view != null, "first person view exists")
+	check(main.audio != null, "audio exists")
+	check(main.deck != null, "table deck prop exists")
+	check(main.world_container is SubViewportContainer, "world container is SubViewportContainer")
+	check(main.world_viewport is SubViewport, "world viewport is SubViewport")
+	expect_eq(main.world_container.stretch, true, "SubViewportContainer stretch enabled")
+	expect_eq(main.world_container.texture_filter, CanvasItem.TEXTURE_FILTER_NEAREST, "nearest filter for pixel look")
+	check(main.world_container.stretch_shrink >= 1 and main.world_container.stretch_shrink <= 3, "pixel shrink in 1..3")
+	check(main.world_viewport.get_child_count() >= 1, "world viewport has 3D children")
+	check(main.room.get_parent() == main.world_viewport, "room is inside the SubViewport (not the main viewport)")
+	expect_eq(c.players.size(), 4, "default match has 4 seats")
+	expect_eq(c.phase, "dealer_choice", "starts at dealer choice")
+	check(c.round_number == 1, "round 1")
+	expect_eq(main.cards_root.get_child_count(), 4, "one card holder per seat")
+	expect_eq(hud._chips_row.get_child_count(), 4, "four seat chips in HUD")
+	expect_eq(hud._result_panel.visible, false, "result panel hidden at start")
+	expect_eq(hud._menu_overlay.visible, false, "menu hidden at start")
+	check(hud._reticle.visible, "reticle visible while looking")
+	check(main.view.is_looking(), "look mode on at start")
+
+	# With reduced_motion=false at boot, shuffle + deal animation should be active and skippable.
+	check(main.is_dealing(), "deal animation starts at boot")
+	check(main.deck.is_shuffling(), "table deck plays riffle shuffle")
+	check(hud.is_presentation_busy(), "HUD locks actions during deal animation")
+	# Pressing Space skips the deal animation immediately.
+	main._input(_key(KEY_SPACE))
+	await process_frame
+	check(not main.is_dealing(), "Space skips deal animation")
+	check(not main.deck.is_shuffling(), "skip stops deck shuffle")
+	check(not hud.is_presentation_busy(), "HUD unlocks after deal")
+	expect_eq(hud._status_label.text, c.status_text, "HUD status mirrors controller status after deal")
+	_check_cards(main, c, "initial deal")
+	_check_dealer_marker(main, c, "initial dealer marker")
+	if c.dealer_index == GameController.HUMAN_INDEX:
+		check(hud._btn_double.visible and hud._btn_out.visible, "human dealer sees Double/Out buttons")
+		check(not hud._waiting_label.visible, "no waiting label when human dealer acts")
+	else:
+		check(not hud._btn_double.visible and not hud._btn_out.visible, "human sees no dealer buttons while bot decides")
+		check(hud._waiting_label.visible, "waiting label shown while bot dealer thinks")
+		check(hud._waiting_label.text.contains(c.players[c.dealer_index].name), "waiting label names the bot dealer")
+		check(hud._status_label.text.contains(c.players[c.dealer_index].name), "status names the bot dealer")
+
+	# -----------------------------------------------------------------------
+	_current = "pointer_forwarding_through_main"
+	# -----------------------------------------------------------------------
+	main.view.reset_view()
+	main.view.set_looking(true)
+	var motion := InputEventMouseMotion.new()
+	motion.relative = Vector2(120.0, 0.0)
+	main._input(motion)
+	check(absf(main.view.rotation.y - (-120.0 * main.view.look_sensitivity)) < 0.001, "main._input forwards mouse motion to SubViewport camera")
+	main.view.reset_view()
+
+	# -----------------------------------------------------------------------
+	_current = "human_dealer_double_hotkey_and_showdown_theatre"
+	# -----------------------------------------------------------------------
+	var human_seed: int = _find_seed(4, GameController.HUMAN_INDEX)
+	check(human_seed > 0, "found a seed where human is dealer")
+	c.start_match(4, human_seed)
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.dealer_index, 0, "human dealer via seeded match")
+	check(hud._btn_double.visible and hud._btn_out.visible, "dealer buttons visible for human")
+	expect_eq(main.cards_root.get_child_count(), 4, "new round rebuilt 4 card holders")
+	_check_cards(main, c, "after seeded deal")
+	_check_dealer_marker(main, c, "dealer marker at human seat")
+	check(hud._hand_label.text.contains("YOUR HAND"), "hand summary visible")
+	check(hud._hand_label.text.contains("Ace") or hud._hand_label.text.contains("King") or hud._hand_label.text.contains("Queen") or hud._hand_label.text.contains("Joker") or hud._hand_label.text.contains("10"), "hand summary lists cards")
+
+	# Hotkey D doubles.
+	hud._unhandled_key_input(_key(KEY_D))
+	await process_frame
+	expect_eq(c.players[0].bankroll, 200000, "D hotkey doubles human bankroll")
+	expect_eq(c.phase, "offers", "offers phase after doubling")
+	check(not hud._btn_double.visible, "Double button hidden after doubling")
+	check(hud._waiting_label.visible, "waiting label shown while bots take their turns")
+	check(hud._waiting_label.text.contains("thinking"), "waiting label says a bot is thinking")
+
+	# Let the real bot pacer timer run. Refuse any bot offer with N until round resolves.
+	var finished: bool = false
+	var waited: float = 0.0
+	while waited < 20.0:
+		if c.phase == "round_end" or c.phase == "game_over":
+			finished = true
+			break
+		if c.can_human_respond_offer():
+			hud._unhandled_key_input(_key(KEY_N))
+		await create_timer(0.2).timeout
+		waited += 0.2
+	check(finished, "bot pacer timer drives the round to completion (took %.1fs)" % waited)
+	if str(c.last_showdown.get("outcome", "")) != "no_winner":
+		check(main.is_showdown_active(), "real showdown enters top-down showdown theatre")
+		check(main.view.is_cinematic(), "camera enters cinematic mode during showdown")
+		check(main.showdown_root.visible and main.showdown_root.get_child_count() >= 1, "showdown table displays card mats")
+		if main.is_showdown_animating():
+			expect_eq(hud._result_panel.visible, false, "result panel stays hidden until showdown flips finish")
+			main.skip_animations()
+			await process_frame
+	expect_eq(hud._result_panel.visible, true, "result review panel visible after showdown reveal")
+	check(hud._result_body.text.length() > 20, "result panel lists revealed hands")
+	check(hud._result_title.text.contains("ROUND 1") or hud._result_title.text.contains("MATCH OVER"), "result title set")
+	check(hud._btn_next.visible, "Next Round button visible")
+	check(hud._btn_next.text.contains("Next Round"), "Next Round label set")
+	check(hud._log_panel.visible, "table log visible")
+	check(hud._log_label.text.length() > 0, "table log has entries")
+	check(c.dealer_index >= 0 and c.dealer_index < 4, "dealer index valid at round end")
+	_check_cards(main, c, "after showdown reveal")
+
+	# Enter starts the next round and pans/returns from showdown back to seat.
+	var prev_dealer: int = c.dealer_index
+	hud._unhandled_key_input(_key(KEY_ENTER))
+	await process_frame
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.round_number, 2, "Enter advanced to round 2")
+	expect_eq(c.phase, "dealer_choice", "round 2 starts at dealer choice")
+	expect_eq(c.dealer_index, prev_dealer, "dealer carried into round 2")
+	check(not main.is_showdown_active(), "showdown theatre cleared for round 2")
+	check(not main.view.is_cinematic(), "camera returned to seated control for round 2")
+	expect_eq(hud._result_panel.visible, false, "result panel hidden in new round")
+	expect_eq(main.cards_root.get_child_count(), 4, "cards rebuilt for round 2")
+	_check_cards(main, c, "new round cards reset face down for bots")
+	_check_dealer_marker(main, c, "dealer marker in round 2")
+
+	# -----------------------------------------------------------------------
+	_current = "bot_dealer_offer_ui_flow_and_presets"
+	# -----------------------------------------------------------------------
+	var dealer3_seed: int = _find_seed(4, 3)
+	c.start_match(4, dealer3_seed)
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.dealer_index, 3, "bot seat 3 is dealer")
+	# Force hands so Pike/Sable doubles with four Aces and the other bots are weak.
+	_set_hand(c, 3, [4, 4, 4, 4])
+	_set_hand(c, 1, [0, 1, 2, 3])
+	_set_hand(c, 2, [0, 1, 2, 3])
+	main._rebuild_cards()
+	check(await _wait_until(func() -> bool: return c.phase == "offers", 4.0), "bot dealer doubles via pacer timer")
+	expect_eq(c.current_offerer, 0, "human is first offerer")
+	expect_eq(c.players[3].bankroll, 200000, "dealer doubled to 200k")
+	check(hud._offer_row.visible, "offer controls visible for human offerer")
+	check(hud._offer_presets_row.get_child_count() == 4, "four offer percentage presets available")
+	check(hud._btn_challenge.visible and hud._btn_fold.visible, "Challenge and Fold visible for human offerer")
+	expect_eq(int(hud._offer_spin.max_value), 200000, "offer spin max equals dealer bankroll")
+	expect_eq(int(hud._offer_spin.min_value), 1000, "offer spin min is 1,000 in clean steps")
+	expect_eq(float(hud._offer_spin.value), 10000.0, "offer spin default 10,000")
+	check(hud._offer_hint.text.contains("200,000"), "offer hint shows max")
+	# Verify offer preset updates spinbox, then request 10,000.
+	hud._on_offer_preset_pressed(0.25)
+	expect_eq(int(hud._offer_spin.value), 50000, "25% preset sets spinbox to 50,000")
+	hud._offer_spin.value = 10000.0
+	hud._unhandled_key_input(_key(KEY_A))
+	await process_frame
+	expect_eq(c.phase, "offer_response", "A requests a deal")
+	expect_eq(int(c.pending_offer.get("amount", 0)), 10000, "requested amount from spin box")
+	check(not hud._offer_row.visible, "offer controls hidden while dealer responds")
+	check(hud._waiting_label.visible, "waiting label while dealer bot considers the offer")
+	check(not hud._btn_accept.visible and not hud._btn_refuse.visible, "no accept/refuse when bot is dealer")
+	check(await _wait_until(func() -> bool: return c.phase == "challenge_decision", 4.0), "dealer bot refuses the offer")
+	expect_eq(c.current_offerer, 0, "human decides challenge or fold after refusal")
+	check(hud._btn_challenge.visible and hud._btn_fold.visible, "Challenge/Fold visible after refusal")
+	check(not hud._offer_row.visible, "offer row hidden in challenge decision")
+	check(not hud._waiting_label.visible, "no waiting label while human decides")
+	hud._unhandled_key_input(_key(KEY_C))
+	await process_frame
+	expect_eq(c.challengers, [0] as Array[int], "C hotkey challenges")
+	check(hud._waiting_label.visible, "waiting label after human challenges")
+	check(await _wait_until(func() -> bool: return c.phase == "round_end" or c.phase == "game_over", 12.0), "remaining bots act and round resolves")
+	# Let the showdown theatre finish naturally or wait until it completes.
+	check(await _wait_until(func() -> bool: return not main.is_showdown_animating(), 4.5), "showdown animation finishes automatically")
+	expect_eq(hud._result_panel.visible, true, "result panel shown after showdown animation")
+	check(hud._log_label.text.contains("Showdown") or hud._log_label.text.contains("dealer") or hud._log_label.text.length() > 0, "log populated after showdown")
+	_check_cards(main, c, "offer flow showdown reveal")
+	expect_eq(hud._btn_next.text.contains("Next Round") or hud._btn_next.text.contains("New Match"), true, "next button label set")
+
+	# -----------------------------------------------------------------------
+	_current = "menu_new_match_seat_counts"
+	# -----------------------------------------------------------------------
+	hud._set_menu_visible(true)
+	check(hud._menu_overlay.visible, "menu opens")
+	# Esc closes the menu without toggling look mode behind it.
+	main._input(_key(KEY_ESCAPE))
+	await process_frame
+	expect_eq(hud._menu_overlay.visible, false, "Escape closes open menu")
+
+	hud._set_menu_visible(true)
+	# 5 players (index 2 in OptionButton: 3,4,5).
+	hud._seat_option.select(2)
+	hud._on_start_new_match()
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.players.size(), 5, "5-seat match started from the menu")
+	expect_eq(c.round_number, 1, "new match resets to round 1")
+	expect_eq(hud._menu_overlay.visible, false, "menu closes after starting a match")
+	expect_eq(hud._chips_row.get_child_count(), 5, "5 seat chips")
+	expect_eq(main.cards_root.get_child_count(), 5, "5 card holders")
+	check(main.room.card_areas[4].visible, "5th card area visible")
+	check(main.room.bot_figures[4].visible, "5th bot figure visible")
+	_check_cards(main, c, "5-seat deal")
+	_check_dealer_marker(main, c, "5-seat dealer marker")
+
+	# 3 players (index 0).
+	hud._seat_option.select(0)
+	hud._on_start_new_match()
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.players.size(), 3, "3-seat match started from the menu")
+	expect_eq(hud._chips_row.get_child_count(), 3, "3 seat chips")
+	expect_eq(main.cards_root.get_child_count(), 3, "3 card holders")
+	check(not main.room.card_areas[3].visible, "4th card area hidden for 3 players")
+	check(not main.room.bot_figures[3].visible, "4th bot hidden for 3 players")
+	_check_cards(main, c, "3-seat deal")
+	_check_dealer_marker(main, c, "3-seat dealer marker")
+
+	# -----------------------------------------------------------------------
+	_current = "look_mode_and_escape"
+	# -----------------------------------------------------------------------
+	main.view.set_looking(false)
+	check(not hud._reticle.visible, "reticle hidden when cursor is free")
+	check(hud._look_hint.text.contains("back to look"), "hint explains how to resume look mode")
+	var esc := _key(KEY_ESCAPE)
+	main.view._input(esc)
+	check(main.view.is_looking(), "ESC toggles back into look mode")
+	check(hud._reticle.visible, "reticle visible again")
+	check(hud._look_hint.text.contains("free cursor"), "hint explains ESC frees cursor")
+	main.view._input(esc)
+	check(not main.view.is_looking(), "ESC again frees the cursor")
+	main.view.set_looking(true)
+
+	# -----------------------------------------------------------------------
+	_current = "settings_roundtrip_and_apply"
+	# -----------------------------------------------------------------------
+	hud._sens_slider.value = 2.0
+	await process_frame
+	check(absf(main.view.look_sensitivity - 0.005) < 0.00001, "sensitivity slider applies to view (0.005)")
+	hud._invert_check.button_pressed = true
+	await process_frame
+	expect_eq(main.view.invert_y, true, "invert Y applies to view")
+	hud._reduce_check.button_pressed = true
+	await process_frame
+	expect_eq(main.view.reduced_motion, true, "reduced motion applies to view")
+	expect_eq(main.room.reduced_motion, true, "reduced motion applies to room")
+	# With reduced motion enabled, new deals finish instantaneously without animating.
+	c.start_match(4, human_seed)
+	await process_frame
+	check(not main.is_dealing(), "reduced motion skips deal animation")
+	check(not hud.is_presentation_busy(), "reduced motion keeps HUD immediately interactive")
+
+	hud._volume_slider.value = 0.25
+	await process_frame
+	check(absf(main.audio._volume - 0.25) < 0.001, "volume slider applies to audio")
+	hud._mute_check.button_pressed = true
+	await process_frame
+	expect_eq(main.audio._muted, true, "mute applies to audio")
+	hud._pixel_option.select(2)
+	hud._on_pixel_selected(2)
+	await process_frame
+	expect_eq(main.world_container.stretch_shrink, 3, "pixel option applies shrink 3")
+	hud._pixel_option.select(0)
+	hud._on_pixel_selected(0)
+	await process_frame
+	expect_eq(main.world_container.stretch_shrink, 1, "pixel option applies shrink 1 (off)")
+	var saved: Dictionary = hud.get_settings()
+	expect_eq(bool(saved.get("invert_y", false)), true, "get_settings reports invert_y")
+	expect_eq(int(saved.get("pixel_shrink", 0)), 1, "get_settings reports pixel_shrink")
+	check(FileAccess.file_exists(CFG_PATH), "settings file saved")
+	if FileAccess.file_exists(CFG_PATH):
+		var config := ConfigFile.new()
+		expect_eq(config.load(CFG_PATH), OK, "settings file parses")
+		expect_eq(bool(config.get_value("settings", "invert_y", false)), true, "invert_y persisted")
+		expect_eq(int(config.get_value("settings", "pixel_shrink", 0)), 1, "pixel_shrink persisted")
+	hud.apply_settings({
+		"sensitivity": 0.0025,
+		"invert_y": false,
+		"reduced_motion": false,
+		"pixel_shrink": 2,
+		"sfx_volume": 0.7,
+		"sfx_muted": false,
+	})
+	await process_frame
+	var restored: Dictionary = hud.get_settings()
+	check(absf(float(restored.get("sensitivity", 0.0)) - 0.0025) < 0.00001, "apply_settings restores sensitivity control")
+	expect_eq(bool(restored.get("invert_y", true)), false, "apply_settings restores invert_y control")
+	expect_eq(int(restored.get("pixel_shrink", 0)), 2, "apply_settings restores pixel_shrink control")
+	hud.settings_changed.emit(restored)
+	await process_frame
+	check(absf(main.view.look_sensitivity - 0.0025) < 0.00001, "apply_settings restores sensitivity")
+	expect_eq(main.view.invert_y, false, "apply_settings restores invert_y")
+	expect_eq(main.view.reduced_motion, false, "apply_settings restores reduced_motion")
+	expect_eq(main.world_container.stretch_shrink, 2, "apply_settings restores pixel shrink 2")
+	check(absf(main.audio._volume - 0.7) < 0.001, "apply_settings restores volume")
+	expect_eq(main.audio._muted, false, "apply_settings restores mute")
+
+	# -----------------------------------------------------------------------
+	_current = "teardown"
+	# -----------------------------------------------------------------------
+	main.audio.set_muted(true)
+	await _wait(0.15)
+	main.queue_free()
+	await process_frame
+	await process_frame
+	if had_cfg:
+		var f := FileAccess.open(CFG_PATH, FileAccess.WRITE)
+		if f != null:
+			f.store_string(original_cfg)
+			f.close()
+	else:
+		if FileAccess.file_exists(CFG_PATH):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(CFG_PATH))
+
+	print("")
+	print("Scene integration tests: %d checks, %d failure(s)" % [_checks, _failures])
+	quit(1 if _failures > 0 else 0)
+
+
+func _check_cards(main: Variant, c: GameController, tag: String) -> void:
+	var holders: Array = main.cards_root.get_children()
+	expect_eq(holders.size(), c.players.size(), "%s: one card holder per player" % tag)
+	for i in range(mini(holders.size(), c.players.size())):
+		var holder: Node3D = holders[i]
+		var card_nodes: Array = holder.get_children()
+		var seat: GameController.Seat = c.players[i]
+		expect_eq(card_nodes.size(), seat.hand.size(), "%s: seat %d card count matches hand" % [tag, i])
+		for j in range(card_nodes.size()):
+			var card: Variant = card_nodes[j]
+			if j < seat.hand.size():
+				expect_eq(int(card.rank), int(seat.hand[j]), "%s: seat %d card %d rank matches hand" % [tag, i, j])
+			var should_show: bool = i == GameController.HUMAN_INDEX or c.is_player_revealed(i)
+			expect_eq(bool(card.face_up), should_show, "%s: seat %d card %d face state (revealed=%s)" % [tag, i, j, str(c.is_player_revealed(i))])
+			if should_show:
+				var rot_x: float = float(card.rotation.x)
+				check(absf(rot_x) < 0.001 or absf(absf(rot_x) - TAU) < 0.001, "%s: revealed card %d.%d ends upright (rot.x=%f)" % [tag, i, j, rot_x])
+
+
+func _check_dealer_marker(main: Variant, c: GameController, tag: String) -> void:
+	check(c.dealer_index >= 0 and c.dealer_index < c.players.size(), "%s: dealer index valid" % tag)
+	var expected: Vector3 = main.get_dealer_marker_target(c.dealer_index)
+	var actual: Vector3 = main.dealer_marker.position
+	check(actual.distance_to(expected) < 0.02, "%s: dealer medallion at current dealer spot (expected %s, got %s)" % [tag, str(expected), str(actual)])
+	var marker: Node3D = main.dealer_marker
+	check(marker.get_node_or_null("BrassBase") != null, "%s: dealer marker has a base" % tag)
+	check(marker.get_node_or_null("BrassMedallion") != null, "%s: dealer marker has a standing medallion" % tag)
+	var letter: Label3D = marker.get_node_or_null("DealerLetter")
+	check(letter != null and letter.text == "D", "%s: dealer marker shows a D" % tag)
+	if letter != null:
+		check(absf(letter.rotation.x) < 0.01 and letter.position.y > 0.1, "%s: dealer letter stands upright facing the player" % tag)
