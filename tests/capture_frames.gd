@@ -27,6 +27,32 @@ func _set_hand(c: GameController, index: int, cards: Array) -> void:
 		c.players[index].hand.append(int(card))
 
 
+## Sets up a showdown with `challenger_count` challengers (1..4) and lets the
+## real controller resolve it, so the capture shows the true theatre layout.
+func _showdown_scene(c: GameController, challenger_count: int) -> void:
+	var seats: int = 5 if challenger_count == 4 else 4
+	var dealer_seat: int = seats - 1
+	c.start_match(seats, _find_seed(seats, dealer_seat))
+	_main.skip_animations()
+	_set_hand(c, dealer_seat, [4, 4, 4, 4])
+	_set_hand(c, 0, [0, 1, 2, 3])
+	_set_hand(c, 1, [3, 3, 2, 2])
+	_set_hand(c, 2, [1, 1, 0, 4])
+	if seats > 4:
+		_set_hand(c, 3, [2, 2, 3, 4])
+		_set_hand(c, 4, [0, 0, 4, 4])
+	_main._rebuild_cards()
+	_main._on_bot_timer_timeout()
+	for i in range(1, seats):
+		if i == dealer_seat:
+			continue
+		if i < challenger_count:
+			c._challenge(i)
+		else:
+			c._fold(i)
+	c._challenge(0)
+
+
 func _shot(file_name: String, frames: int = 4) -> void:
 	var out_dir: String = ProjectSettings.globalize_path(OUT_DIR)
 	var path: String = "%s/%s" % [out_dir, file_name]
@@ -62,6 +88,24 @@ func _run() -> void:
 	await _shot("01b_dealing_in_flight.png", 2)
 	_main.skip_animations()
 
+	# 1c-1e) Seated look-around shots to review the room set dressing.
+	_main.view.reset_view()
+	_main.view.rotation.y = deg_to_rad(58.0)
+	_main.view.camera.rotation.x = deg_to_rad(2.0)
+	await _shot("01c_look_left_west.png")
+	_main.view.reset_view()
+	_main.view.rotation.y = deg_to_rad(-58.0)
+	_main.view.camera.rotation.x = deg_to_rad(2.0)
+	await _shot("01d_look_right_east.png")
+	_main.view.reset_view()
+	_main.view.rotation.y = deg_to_rad(150.0)
+	await _shot("01e_look_behind.png")
+	_main.view.reset_view()
+	_main.view.camera.rotation.x = deg_to_rad(-34.0)
+	await _shot("01f_look_down_table.png")
+	_main.view.reset_view()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
 	# 2) Offer phase: bot seat 3 doubles with four aces, human is first offerer.
 	var dealer3_seed: int = _find_seed(4, 3)
 	c.start_match(4, dealer3_seed)
@@ -87,6 +131,23 @@ func _run() -> void:
 	await create_timer(2.4).timeout
 	_main.skip_animations()
 	await _shot("03_showdown_result.png")
+	c.start_next_round()
+	await process_frame
+	await process_frame
+	_main.skip_animations()
+	await process_frame
+
+	# 3b-3d) Showdown layouts with 1, 3 and 4 challengers (no HUD overlaps).
+	for setup in [[1, "03b_showdown_one_challenger.png"], [3, "03c_showdown_three_challengers.png"], [4, "03d_showdown_four_challengers.png"]]:
+		_showdown_scene(c, int(setup[0]))
+		await create_timer(2.4).timeout
+		_main.skip_animations()
+		await _shot(str(setup[1]))
+		c.start_next_round()
+		await process_frame
+		await process_frame
+		_main.skip_animations()
+		await process_frame
 
 	# 4) Menu overlay.
 	hud._set_menu_visible(true)

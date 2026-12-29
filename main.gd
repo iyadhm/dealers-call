@@ -1,8 +1,9 @@
 extends Node3D
 ## Main scene for Dealer's Call. Renders the 3D observatory card room inside a
-## low-resolution SubViewport (upscaled with nearest filtering for a pixel look)
-## while the HUD stays crisp at native resolution. Owns presentation only; all
-## rules and decisions live in GameController.
+## fixed low-resolution SubViewport (upscaled with nearest filtering for a
+## pixel look) while the HUD stays crisp at native resolution. The pixel look is
+## part of the game's identity and has no clean-3D toggle. Owns presentation
+## only; all rules and decisions live in GameController.
 
 const RoomScene := preload("res://Room.tscn")
 const CardScene := preload("res://Card3D.tscn")
@@ -13,13 +14,27 @@ const AudioScript := preload("res://audio.gd")
 
 const SETTINGS_PATH := "user://dealers_call_settings.cfg"
 const DEFAULT_SEATS := 4
+## Mandatory 3D pixelation: the room renders at 1/3 resolution (426x240 at the
+## 1280x720 base) and is upscaled 3x with nearest filtering. Not a setting.
+const PIXEL_SHRINK := 3
+## Visual layers: the room lives on layer 1 (pixel pass), cards on layer 2
+## (native-resolution card pass) so card faces stay crisp and readable.
+const WORLD_LAYER_MASK := 1
+const CARD_LAYER_MASK := 2
+const HUMAN_CARD_SCALE := 0.66
+const HUMAN_CARD_SPACING := 0.52
 const CARD_SCALE := 0.5
 const CARD_SPACING := 0.40
 const HUMAN_VIEW_POSITION := Vector3(0.0, 2.35, 4.35)
 const HUMAN_VIEW_PITCH_DEG := -10.0
-const SHOWDOWN_CAMERA_POSITION := Vector3(0.0, 4.68, 0.08)
-const SHOWDOWN_CAMERA_PITCH_DEG := -86.0
-const SHOWDOWN_CAMERA_FOV := 68.0
+## Overhead showdown camera. X is shifted right so the table centers in the
+## free band left of the HUD scorecard column, between the top strip and the
+## bottom action panel. The dealer mat sits at z=-0.90 and every challenger
+## mat shares one row at z~0.28, all of them clear of the HUD panels.
+const SHOWDOWN_CAMERA_POSITION := Vector3(0.73, 4.55, -0.42)
+const SHOWDOWN_CAMERA_PITCH_DEG := -89.0
+const SHOWDOWN_CAMERA_FOV := 62.0
+const SHOWDOWN_DEALER_POSITION := Vector3(0.0, 1.286, -0.90)
 const DECK_POSITION := Vector3(-0.66, 1.276, 0.16)
 const DECK_YAW := 0.16
 const DEALER_MARKER_POSITION := Vector3(0.0, 1.285, 0.42)
@@ -33,7 +48,6 @@ const DEFAULT_SETTINGS: Dictionary = {
 	"sensitivity": 0.0025,
 	"invert_y": false,
 	"reduced_motion": false,
-	"pixel_shrink": 2,
 	"sfx_volume": 0.7,
 	"sfx_muted": false,
 }
@@ -45,6 +59,9 @@ var hud: CanvasLayer
 var audio: Node
 var world_container: SubViewportContainer
 var world_viewport: SubViewport
+var card_container: SubViewportContainer
+var card_viewport: SubViewport
+var card_camera: Camera3D
 var cards_root: Node3D
 var showdown_root: Node3D
 var deck: Node3D
@@ -85,7 +102,10 @@ func _ready() -> void:
 	_connect_controller()
 	view.look_mode_changed.connect(_on_look_mode_changed)
 	_apply_settings(_settings, false)
-	view.set_looking(true)
+	# Start with a free, visible cursor so buttons and the Menu work at once
+	# (also when the window opens unfocused from the editor). Esc grabs the
+	# mouse for look mode.
+	view.set_looking(false)
 
 	controller.start_match(DEFAULT_SEATS)
 
@@ -99,7 +119,20 @@ func _exit_tree() -> void:
 
 
 func _process(_delta: float) -> void:
+	_sync_card_camera()
 	_update_hud_world_overlays()
+
+
+## Keeps the native-resolution card pass locked to the seated/showdown camera.
+func _sync_card_camera() -> void:
+	if card_camera == null or view == null or view.camera == null:
+		return
+	var cam: Camera3D = view.camera
+	card_camera.global_transform = cam.global_transform
+	card_camera.fov = cam.fov
+	card_camera.near = cam.near
+	card_camera.far = cam.far
+	card_camera.keep_aspect = cam.keep_aspect
 
 
 func _update_hud_world_overlays() -> void:
@@ -248,11 +281,40 @@ func _build_world_viewport() -> void:
 	world_container = SubViewportContainer.new()
 	world_container.name = "PixelWorld"
 	world_container.stretch = true
-	world_container.stretch_shrink = clampi(int(_settings.get("pixel_shrink", 2)), 1, 3)
+	world_container.stretch_shrink = PIXEL_SHRINK
 	world_container.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	world_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(world_container)
 	world_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Native-resolution pass for the cards, drawn over the pixel room with a
+	# transparent background. It has its own World3D that holds only the cards
+	# (layer 2, unshaded) and a camera that mirrors the seated/showdown camera.
+	card_container = SubViewportContainer.new()
+	card_container.name = "CrispCards"
+	card_container.stretch = true
+	card_container.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	card_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(card_container)
+	card_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	card_viewport = SubViewport.new()
+	card_viewport.name = "CardViewport"
+	card_viewport.transparent_bg = true
+	card_viewport.own_world_3d = true
+	card_viewport.handle_input_locally = false
+	card_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	card_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	card_viewport.use_taa = false
+	card_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	card_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	card_container.add_child(card_viewport)
+
+	card_camera = Camera3D.new()
+	card_camera.name = "CardCamera"
+	card_camera.cull_mask = CARD_LAYER_MASK
+	card_viewport.add_child(card_camera)
+	card_camera.current = true
 
 	world_viewport = SubViewport.new()
 	world_viewport.name = "WorldViewport"
@@ -260,6 +322,9 @@ func _build_world_viewport() -> void:
 	world_viewport.handle_input_locally = false
 	world_viewport.msaa_3d = Viewport.MSAA_DISABLED
 	world_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	world_viewport.use_taa = false
+	world_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	world_viewport.positional_shadow_atlas_size = 1024
 	world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	world_container.add_child(world_viewport)
 
@@ -267,14 +332,16 @@ func _build_world_viewport() -> void:
 	room.name = "Room"
 	world_viewport.add_child(room)
 
+	# Cards live in the native-resolution pass (same world coordinates as the
+	# room: both roots sit at the origin).
 	cards_root = Node3D.new()
 	cards_root.name = "Cards"
-	world_viewport.add_child(cards_root)
+	card_viewport.add_child(cards_root)
 
 	showdown_root = Node3D.new()
 	showdown_root.name = "ShowdownCards"
 	showdown_root.visible = false
-	world_viewport.add_child(showdown_root)
+	card_viewport.add_child(showdown_root)
 
 	deck = DeckScript.new()
 	deck.name = "TableDeck"
@@ -291,6 +358,7 @@ func _build_world_viewport() -> void:
 	view.position = HUMAN_VIEW_POSITION
 	view.initial_pitch_deg = HUMAN_VIEW_PITCH_DEG
 	world_viewport.add_child(view)
+	view.camera.cull_mask = WORLD_LAYER_MASK
 
 
 func _build_audio_and_timer() -> void:
@@ -616,19 +684,20 @@ func _rebuild_cards() -> void:
 			var card: Node3D = CardScene.instantiate()
 			card.name = "Card_%d" % card_index
 			var offset: float = float(card_index) - 1.5
-			var spacing: float = CARD_SPACING * (0.94 if is_human else 1.0)
-			var arch_z: float = (offset * offset) * 0.025 if is_human else 0.0
-			var layer_y: float = float(card_index) * 0.002 if is_human else 0.0
+			var spacing: float = HUMAN_CARD_SPACING if is_human else CARD_SPACING
+			var arch_z: float = (offset * offset) * 0.03 if is_human else 0.0
+			var layer_y: float = float(card_index) * 0.004 if is_human else 0.0
 			var fan_yaw: float = -offset * 0.055 if is_human else 0.0
 			var rest_pos := Vector3(offset * spacing, layer_y, arch_z)
 			var face_up: bool = is_human or controller.is_player_revealed(player_index)
 			var rest_rot := Vector3(0.0 if face_up else PI, fan_yaw, 0.0)
-			var rest_scale := Vector3.ONE * CARD_SCALE
+			var rest_scale := Vector3.ONE * (HUMAN_CARD_SCALE if is_human else CARD_SCALE)
 			card.position = rest_pos
 			card.rotation = rest_rot
 			card.scale = rest_scale
 			holder.add_child(card)
-			card.setup(seat.hand[card_index], face_up)
+			# Each copy gets its own suit: index mod 4 keeps repeated ranks distinct in one hand.
+			card.setup(seat.hand[card_index], face_up, card_index)
 			cards_for_seat.append(card)
 			resting_for_seat.append({"pos": rest_pos, "rot": rest_rot, "scale": rest_scale})
 
@@ -790,7 +859,6 @@ func _build_showdown_layout(result: Dictionary) -> void:
 	showdown_root.visible = true
 	_showdown_slots.clear()
 
-	var dealer_index: int = int(result.get("dealer_index", 0))
 	var dealer_name: String = str(result.get("dealer_name", "Dealer"))
 	var dealer_hand: Array = result.get("dealer_hand", [])
 	var dealer_before: int = int(result.get("dealer_bankroll_before", 0))
@@ -815,12 +883,12 @@ func _build_showdown_layout(result: Dictionary) -> void:
 
 	_showdown_slots.append(_create_showdown_slot(
 		"DealerSlot",
-		Vector3(0.0, 1.286, -0.76),
-		0.45,
-		0.36,
+		SHOWDOWN_DEALER_POSITION,
+		0.52,
+		0.35,
 		Color("e8be74"),
 		"DEALER • %s" % dealer_name,
-		"%s — %s" % ["DEALER • " + dealer_name, GameRules.hand_name(GameRules.evaluate_hand(dealer_hand))],
+		"DEALER • %s\n%s" % [dealer_name, GameRules.hand_name(GameRules.evaluate_hand(dealer_hand))],
 		dealer_verdict,
 		dealer_verdict_color,
 		dealer_highlight,
@@ -860,7 +928,7 @@ func _build_showdown_layout(result: Dictionary) -> void:
 			card_spacing,
 			seat_accent,
 			pname,
-			"%s — %s" % [pname, GameRules.hand_name(GameRules.evaluate_hand(hand))],
+			"%s\n%s" % [pname, GameRules.hand_name(GameRules.evaluate_hand(hand))],
 			verdict,
 			verdict_color,
 			highlight_color,
@@ -869,23 +937,30 @@ func _build_showdown_layout(result: Dictionary) -> void:
 
 
 func _challenger_slot_layout(count: int) -> Dictionary:
+	# All challengers share one row under the dealer mat, inside the felt circle
+	# and inside the free screen band (top strip above, action panel below,
+	# scorecard column on the right). Cards stay at least ~50 px wide at 720p.
 	match count:
 		1:
-			return {"positions": [Vector3(0.0, 1.286, 0.42)], "scale": 0.48, "spacing": 0.38}
+			return {"positions": [Vector3(0.0, 1.286, 0.30)], "scale": 0.52, "spacing": 0.34}
 		2:
-			return {"positions": [Vector3(-1.02, 1.286, 0.42), Vector3(1.02, 1.286, 0.42)], "scale": 0.42, "spacing": 0.33}
+			return {"positions": [Vector3(-0.80, 1.286, 0.30), Vector3(0.80, 1.286, 0.30)], "scale": 0.48, "spacing": 0.31}
 		3:
-			return {"positions": [Vector3(-1.02, 1.286, 0.14), Vector3(1.02, 1.286, 0.14), Vector3(0.0, 1.286, 1.04)], "scale": 0.38, "spacing": 0.30}
+			return {
+				"positions": [Vector3(-1.34, 1.286, 0.28), Vector3(0.0, 1.286, 0.28), Vector3(1.34, 1.286, 0.28)],
+				"scale": 0.44,
+				"spacing": 0.28,
+			}
 		_:
 			return {
 				"positions": [
-					Vector3(-1.02, 1.286, 0.14),
-					Vector3(1.02, 1.286, 0.14),
-					Vector3(-1.02, 1.286, 1.04),
-					Vector3(1.02, 1.286, 1.04),
+					Vector3(-1.72, 1.286, 0.26),
+					Vector3(-0.575, 1.286, 0.26),
+					Vector3(0.575, 1.286, 0.26),
+					Vector3(1.72, 1.286, 0.26),
 				],
-				"scale": 0.38,
-				"spacing": 0.30,
+				"scale": 0.40,
+				"spacing": 0.24,
 			}
 
 
@@ -907,8 +982,8 @@ func _create_showdown_slot(
 	slot.position = pos
 	showdown_root.add_child(slot)
 
-	var mat_width: float = card_spacing * 3.0 + 0.70 * card_scale + 0.24
-	var mat_depth: float = 1.0 * card_scale + 0.44
+	var mat_width: float = card_spacing * 3.0 + 0.70 * card_scale + 0.14
+	var mat_depth: float = 1.0 * card_scale + 0.12
 
 	var border_mesh := BoxMesh.new()
 	border_mesh.size = Vector3(mat_width + 0.06, 0.008, mat_depth + 0.06)
@@ -918,8 +993,8 @@ func _create_showdown_slot(
 	mat_mesh.size = Vector3(mat_width, 0.010, mat_depth)
 	_add_showdown_box(slot, "MatFelt", mat_mesh, Vector3(0.0, 0.007, 0.0), Color("16362f"))
 
-	var header_offset := Vector3(0.0, 0.04, -mat_depth * 0.5 - 0.06)
-	var verdict_offset := Vector3(0.0, 0.04, mat_depth * 0.5 + 0.06)
+	var header_offset := Vector3(0.0, 0.04, -mat_depth * 0.5 - 0.10)
+	var verdict_offset := Vector3(0.0, 0.04, mat_depth * 0.5 + 0.10)
 
 	var cards: Array[Node3D] = []
 	var rest_positions: Array[Vector3] = []
@@ -931,7 +1006,7 @@ func _create_showdown_slot(
 		card.position = Vector3(stack_x, 0.036 + float(i) * 0.006, 0.0)
 		card.scale = Vector3.ONE * card_scale
 		slot.add_child(card)
-		card.setup(int(hand[i]), false)
+		card.setup(int(hand[i]), false, i)
 		cards.append(card)
 		rest_positions.append(target_pos)
 
@@ -1213,12 +1288,17 @@ func _apply_settings(settings: Dictionary, save: bool = true) -> void:
 	if audio != null:
 		audio.set_volume(float(_settings.get("sfx_volume", 0.7)))
 		audio.set_muted(bool(_settings.get("sfx_muted", false)))
+	# The 3D pixelation is fixed by PIXEL_SHRINK and intentionally not a setting.
 	if world_container != null:
-		world_container.stretch_shrink = clampi(int(_settings.get("pixel_shrink", 2)), 1, 3)
+		world_container.stretch_shrink = PIXEL_SHRINK
 	if save:
 		_save_settings()
 
 
 func _on_look_mode_changed(looking: bool) -> void:
+	if looking and hud != null and hud.is_menu_open():
+		# The menu needs a free cursor: never capture the mouse while it is open.
+		view.set_looking(false)
+		return
 	if hud != null:
 		hud.set_looking(looking)

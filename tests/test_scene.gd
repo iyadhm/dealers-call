@@ -95,9 +95,35 @@ func _run() -> void:
 	check(main.world_viewport is SubViewport, "world viewport is SubViewport")
 	expect_eq(main.world_container.stretch, true, "SubViewportContainer stretch enabled")
 	expect_eq(main.world_container.texture_filter, CanvasItem.TEXTURE_FILTER_NEAREST, "nearest filter for pixel look")
-	check(main.world_container.stretch_shrink >= 1 and main.world_container.stretch_shrink <= 3, "pixel shrink in 1..3")
+	expect_eq(main.world_container.stretch_shrink, main.PIXEL_SHRINK, "pixelation is the fixed PIXEL_SHRINK value")
+	check(main.PIXEL_SHRINK == 3, "pixelation is chunky 3x by default")
+	expect_eq(main.world_viewport.msaa_3d, Viewport.MSAA_DISABLED, "3D anti-aliasing stays off for the pixel look")
+	check(not hud.has_method("_on_pixel_selected"), "no clean-3D / pixel toggle exists in the HUD")
+	check(not hud.get_settings().has("pixel_shrink"), "pixelation is not an optional setting")
 	check(main.world_viewport.get_child_count() >= 1, "world viewport has 3D children")
 	check(main.room.get_parent() == main.world_viewport, "room is inside the SubViewport (not the main viewport)")
+	# Cards render in their own full-resolution pass above the pixel room.
+	check(main.card_container is SubViewportContainer, "card container sits above the pixel room")
+	check(main.card_viewport is SubViewport, "native-resolution card viewport exists")
+	check(main.card_viewport.transparent_bg, "card viewport has a transparent background")
+	check(main.card_camera is Camera3D, "card viewport has its own camera")
+	expect_eq(main.view.camera.cull_mask, main.WORLD_LAYER_MASK, "room camera draws only layer 1 (pixel room)")
+	expect_eq(main.card_camera.cull_mask, main.CARD_LAYER_MASK, "card camera draws only layer 2 (cards)")
+	check(main.cards_root.get_parent() == main.card_viewport, "cards live in the crisp card viewport")
+	check(main.card_camera.global_transform.is_equal_approx(main.view.camera.global_transform), "card camera mirrors the seat camera")
+	check(absf(main.card_camera.fov - main.view.camera.fov) < 0.01, "card camera mirrors the camera FOV")
+	check(main._player_cards.size() == 4 and main._player_cards[0].size() > 0, "human cards exist after the deal")
+	if main._player_cards.size() == 4 and main._player_cards[0].size() > 0:
+		var first_card: Node3D = main._player_cards[0][0]
+		for child in first_card.get_children():
+			if child is MeshInstance3D:
+				expect_eq((child as MeshInstance3D).layers, main.CARD_LAYER_MASK, "card mesh %s is on layer 2" % str(child.name))
+	var deck_top: Node3D = main.deck.get_node_or_null("IdleDeck/DeckTopCard")
+	check(deck_top != null, "deck top card exists")
+	if deck_top != null:
+		for child in deck_top.get_children():
+			if child is MeshInstance3D:
+				expect_eq((child as MeshInstance3D).layers, 1, "deck top card mesh %s stays in the pixel room" % str(child.name))
 	expect_eq(c.players.size(), 4, "default match has 4 seats")
 	expect_eq(c.phase, "dealer_choice", "starts at dealer choice")
 	check(c.round_number == 1, "round 1")
@@ -105,8 +131,9 @@ func _run() -> void:
 	expect_eq(hud._chips_row.get_child_count(), 4, "four seat chips in HUD")
 	expect_eq(hud._result_panel.visible, false, "result panel hidden at start")
 	expect_eq(hud._menu_overlay.visible, false, "menu hidden at start")
-	check(hud._reticle.visible, "reticle visible while looking")
-	check(main.view.is_looking(), "look mode on at start")
+	check(not hud._reticle.visible, "reticle hidden at start (free cursor)")
+	check(not main.view.is_looking(), "game starts with a free cursor so buttons work at once")
+	check(hud._look_hint.text.contains("look around"), "top bar hint explains ESC look mode")
 
 	# With reduced_motion=false at boot, shuffle + deal animation should be active and skippable.
 	check(main.is_dealing(), "deal animation starts at boot")
@@ -191,8 +218,23 @@ func _run() -> void:
 	check(hud._result_title.text.contains("ROUND 1") or hud._result_title.text.contains("MATCH OVER"), "result title set")
 	check(hud._btn_next.visible, "Next Round button visible")
 	check(hud._btn_next.text.contains("Next Round"), "Next Round label set")
-	check(hud._log_panel.visible, "table log visible")
-	check(hud._log_label.text.length() > 0, "table log has entries")
+	check(not hud._log_panel.visible, "Table Talk log hides while the showdown view owns the felt")
+	check(hud._log_label.text.length() > 0, "table log keeps its entries")
+	var showdown_result_rect: Rect2 = hud._result_panel.get_global_rect()
+	var showdown_action_rect: Rect2 = hud._action_panel.get_global_rect()
+	check(Rect2(0.0, 0.0, 1280.0, 720.0).encloses(showdown_result_rect), "scorecard panel stays inside the window")
+	check(not showdown_result_rect.intersects(showdown_action_rect), "scorecard panel does not overlap the action panel")
+	expect_eq(hud._result_panel.offset_left, -276.0, "scorecard uses the narrow right-hand column in showdown view")
+	for slot_info in main._showdown_slots:
+		var slot_node: Node3D = slot_info["slot"]
+		for offset_key in ["header_offset", "verdict_offset"]:
+			var slot_world: Vector3 = slot_node.to_global(slot_info[offset_key])
+			if main.view.camera.is_position_behind(slot_world):
+				continue
+			var slot_vp: Vector2 = main.view.camera.unproject_position(slot_world)
+			var slot_screen: Vector2 = Vector2(slot_vp.x / main.world_viewport.size.x * 1280.0, slot_vp.y / main.world_viewport.size.y * 720.0)
+			check(slot_screen.y > 150.0 and slot_screen.y < 610.0, "%s %s sits between the top strip and action panel (y=%d)" % [str(slot_node.name), offset_key, int(slot_screen.y)])
+			check(slot_screen.x > 40.0 and slot_screen.x < 980.0, "%s %s sits left of the scorecard column (x=%d)" % [str(slot_node.name), offset_key, int(slot_screen.x)])
 	check(c.dealer_index >= 0 and c.dealer_index < 4, "dealer index valid at round end")
 	_check_cards(main, c, "after showdown reveal")
 
@@ -208,6 +250,8 @@ func _run() -> void:
 	check(not main.is_showdown_active(), "showdown theatre cleared for round 2")
 	check(not main.view.is_cinematic(), "camera returned to seated control for round 2")
 	expect_eq(hud._result_panel.visible, false, "result panel hidden in new round")
+	check(hud._log_panel.visible, "table log returns after the showdown view ends")
+	expect_eq(hud._result_panel.offset_left, -452.0, "scorecard panel returns to wide layout in normal play")
 	expect_eq(main.cards_root.get_child_count(), 4, "cards rebuilt for round 2")
 	_check_cards(main, c, "new round cards reset face down for bots")
 	_check_dealer_marker(main, c, "dealer marker in round 2")
@@ -238,11 +282,13 @@ func _run() -> void:
 	# Verify offer preset updates spinbox, then request 10,000.
 	hud._on_offer_preset_pressed(0.25)
 	expect_eq(int(hud._offer_spin.value), 50000, "25% preset sets spinbox to 50,000")
-	hud._offer_spin.value = 10000.0
+	# A typed price must count even when the Request button/hotkey is used
+	# without pressing Enter in the price box first.
+	hud._offer_spin.get_line_edit().text = "42000"
 	hud._unhandled_key_input(_key(KEY_A))
 	await process_frame
 	expect_eq(c.phase, "offer_response", "A requests a deal")
-	expect_eq(int(c.pending_offer.get("amount", 0)), 10000, "requested amount from spin box")
+	expect_eq(int(c.pending_offer.get("amount", 0)), 42000, "typed price 42,000 is applied when requesting a deal")
 	check(not hud._offer_row.visible, "offer controls hidden while dealer responds")
 	check(hud._waiting_label.visible, "waiting label while dealer bot considers the offer")
 	check(not hud._btn_accept.visible and not hud._btn_refuse.visible, "no accept/refuse when bot is dealer")
@@ -307,7 +353,8 @@ func _run() -> void:
 	# -----------------------------------------------------------------------
 	main.view.set_looking(false)
 	check(not hud._reticle.visible, "reticle hidden when cursor is free")
-	check(hud._look_hint.text.contains("back to look"), "hint explains how to resume look mode")
+	check(hud._look_hint.text.contains("look around"), "hint explains how to resume look mode")
+	expect_eq(hud._log_panel.offset_right - hud._log_panel.offset_left <= 236.0, true, "Table Talk panel stays narrow")
 	var esc := _key(KEY_ESCAPE)
 	main.view._input(esc)
 	check(main.view.is_looking(), "ESC toggles back into look mode")
@@ -342,28 +389,20 @@ func _run() -> void:
 	hud._mute_check.button_pressed = true
 	await process_frame
 	expect_eq(main.audio._muted, true, "mute applies to audio")
-	hud._pixel_option.select(2)
-	hud._on_pixel_selected(2)
-	await process_frame
-	expect_eq(main.world_container.stretch_shrink, 3, "pixel option applies shrink 3")
-	hud._pixel_option.select(0)
-	hud._on_pixel_selected(0)
-	await process_frame
-	expect_eq(main.world_container.stretch_shrink, 1, "pixel option applies shrink 1 (off)")
 	var saved: Dictionary = hud.get_settings()
 	expect_eq(bool(saved.get("invert_y", false)), true, "get_settings reports invert_y")
-	expect_eq(int(saved.get("pixel_shrink", 0)), 1, "get_settings reports pixel_shrink")
+	check(not saved.has("pixel_shrink"), "get_settings has no pixel_shrink option")
+	expect_eq(main.world_container.stretch_shrink, main.PIXEL_SHRINK, "pixelation stays fixed after settings changes")
 	check(FileAccess.file_exists(CFG_PATH), "settings file saved")
 	if FileAccess.file_exists(CFG_PATH):
 		var config := ConfigFile.new()
 		expect_eq(config.load(CFG_PATH), OK, "settings file parses")
 		expect_eq(bool(config.get_value("settings", "invert_y", false)), true, "invert_y persisted")
-		expect_eq(int(config.get_value("settings", "pixel_shrink", 0)), 1, "pixel_shrink persisted")
+		check(not config.has_section_key("settings", "pixel_shrink"), "pixel_shrink is not persisted")
 	hud.apply_settings({
 		"sensitivity": 0.0025,
 		"invert_y": false,
 		"reduced_motion": false,
-		"pixel_shrink": 2,
 		"sfx_volume": 0.7,
 		"sfx_muted": false,
 	})
@@ -371,13 +410,12 @@ func _run() -> void:
 	var restored: Dictionary = hud.get_settings()
 	check(absf(float(restored.get("sensitivity", 0.0)) - 0.0025) < 0.00001, "apply_settings restores sensitivity control")
 	expect_eq(bool(restored.get("invert_y", true)), false, "apply_settings restores invert_y control")
-	expect_eq(int(restored.get("pixel_shrink", 0)), 2, "apply_settings restores pixel_shrink control")
 	hud.settings_changed.emit(restored)
 	await process_frame
 	check(absf(main.view.look_sensitivity - 0.0025) < 0.00001, "apply_settings restores sensitivity")
 	expect_eq(main.view.invert_y, false, "apply_settings restores invert_y")
 	expect_eq(main.view.reduced_motion, false, "apply_settings restores reduced_motion")
-	expect_eq(main.world_container.stretch_shrink, 2, "apply_settings restores pixel shrink 2")
+	expect_eq(main.world_container.stretch_shrink, main.PIXEL_SHRINK, "pixelation unchanged by settings")
 	check(absf(main.audio._volume - 0.7) < 0.001, "apply_settings restores volume")
 	expect_eq(main.audio._muted, false, "apply_settings restores mute")
 

@@ -1,30 +1,41 @@
 extends Node3D
 
-## Procedural card prop used for every rank. Cards are approximately 70 cm wide
-## and 1 m long in the table's scene scale; scale the instance for tighter hands.
+## Textured card prop built from the Kenney Playing Cards Pack (CC0).
+##
+## The rules use rank-only cards: 0=10, 1=Joker, 2=Queen, 3=King, 4=Ace, with
+## four copies of each rank. Each copy gets a "suit variant" (0..3) so the four
+## copies of a rank show the four suits (Joker alternates black/red art). The
+## artwork is 42x60 pixel art mapped 1:1 onto a 0.70 x 1.0 card face, with
+## nearest filtering and unshaded faces. Cards sit on visual layer 2 so the
+## native-resolution card pass in main.gd draws them on top of the low-resolution
+## pixel room: the room keeps its chunky pixel look while ranks stay readable.
+## The card's card thickness stays chunky, and reveal() flips it with the same
+## rotation behaviour as before so dealing and showdown animations are unchanged.
 
-const DISPLAY_NAMES := ["10", "JOKER", "QUEEN", "KING", "ACE"]
-const FACE_SYMBOLS := ["10", "J", "Q", "K", "A"]
-## Accent colour for each rank's pips: 10, Joker, Queen, King, Ace.
-const RANK_ACCENTS: Array[Color] = [
-	Color("3d7180"),
-	Color("b17d2d"),
-	Color("b3526a"),
-	Color("2f7b70"),
-	Color("9a6c2f"),
-]
+const SUITS: Array[String] = ["spades", "hearts", "diamonds", "clubs"]
+## File-name suffix per rank index (Joker is handled separately).
+const RANK_CODES: Array[String] = ["10", "", "Q", "K", "A"]
+const CARD_WIDTH := 0.70
+const CARD_HEIGHT := 1.0
+const CARD_THICKNESS := 0.06
+const ART_DIR := "res://assets/cards/"
+## Visual layer 2: rendered by the native-resolution card pass in main.gd.
+const CARD_LAYER := 2
+
+static var _texture_cache: Dictionary = {}
 
 @export_range(0, 4) var rank := 4
 @export var face_up := true
+## 0..3 selects the suit (or Joker colour) used for this physical card copy.
+@export var suit_variant := 0
+## Visual layer mask: 2 = native-resolution card pass, 1 = pixel room pass
+## (the deck topper in deck_3d.gd stays in the pixel room).
+@export var render_layer := CARD_LAYER
 
 var _revealing := false
 var _flip_tween: Tween = null
-var _front_label: Label3D
-var _corner_top: Label3D
-var _corner_bottom: Label3D
-var _back_mark: Label3D
-var _pip_top: MeshInstance3D
-var _pip_bottom: MeshInstance3D
+var _front_material: StandardMaterial3D
+var _back_material: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -32,14 +43,21 @@ func _ready() -> void:
 	_apply_face_state()
 
 
-func setup(card_rank: int, show_face: bool) -> void:
+func setup(card_rank: int, show_face: bool, variant: int = 0) -> void:
 	_kill_flip_tween()
 	_revealing = false
 	rank = clampi(card_rank, 0, 4)
 	face_up = show_face
+	suit_variant = posmod(variant, 4)
 	if is_node_ready():
-		_update_rank_text()
+		_update_face_texture()
 		_apply_face_state()
+
+
+func set_variant(variant: int) -> void:
+	suit_variant = posmod(variant, 4)
+	if is_node_ready():
+		_update_face_texture()
 
 
 func set_face_up(show_face: bool) -> void:
@@ -54,7 +72,7 @@ func reveal(duration: float = 0.28) -> void:
 	if face_up or _revealing:
 		return
 	face_up = true
-	_update_rank_text()
+	_update_face_texture()
 	if duration <= 0.0:
 		_finish_reveal()
 		return
@@ -80,85 +98,56 @@ func _finish_reveal() -> void:
 	_revealing = false
 
 
+static func face_texture_name(for_rank: int, variant: int) -> String:
+	if for_rank == 1:
+		return "card_joker_red" if posmod(variant, 2) == 1 else "card_joker_black"
+	return "card_%s_%s" % [SUITS[posmod(variant, 4)], RANK_CODES[clampi(for_rank, 0, 4)]]
+
+
+static func _load_texture(texture_name: String) -> Texture2D:
+	if not _texture_cache.has(texture_name):
+		_texture_cache[texture_name] = load(ART_DIR + texture_name + ".png")
+	return _texture_cache[texture_name]
+
+
 func _build_card() -> void:
-	var body_mesh := BoxMesh.new()
-	body_mesh.size = Vector3(0.70, 0.055, 1.0)
-	_add_panel("CardCore", body_mesh, Vector3.ZERO, Color("c4b28a"), self)
+	# Dark slate core gives the card a chunky pixel outline from the side.
+	var core_mesh := BoxMesh.new()
+	core_mesh.size = Vector3(CARD_WIDTH, CARD_THICKNESS, CARD_HEIGHT)
+	_add_panel("CardCore", core_mesh, Vector3.ZERO, Color("39434f"), self)
 
-	var front_mesh := BoxMesh.new()
-	front_mesh.size = Vector3(0.64, 0.008, 0.94)
-	_add_panel("CreamFace", front_mesh, Vector3(0.0, 0.032, 0.0), Color("f2e9d3"), self)
+	_front_material = _make_face_material()
+	_back_material = _make_face_material()
+	_back_material.albedo_texture = _load_texture("card_back")
 
-	var back_mesh := BoxMesh.new()
-	back_mesh.size = Vector3(0.665, 0.008, 0.965)
-	_add_panel("TealBack", back_mesh, Vector3(0.0, -0.032, 0.0), Color("234650"), self)
+	var face_half := CARD_THICKNESS * 0.5 + 0.0015
+	var front_plane := PlaneMesh.new()
+	front_plane.size = Vector2(CARD_WIDTH, CARD_HEIGHT)
+	front_plane.subdivide_width = 0
+	front_plane.subdivide_depth = 0
+	var front := _add_panel("CardFace", front_plane, Vector3(0.0, face_half, 0.0), Color.WHITE, self)
+	front.material_override = _front_material
+	front.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# Brass frame on the back: outer rails, a thin inner rail pair, and a large
-	# centre diamond so the face-down card reads clearly on the low-res table.
-	_add_panel("BackTopTrim", _box(Vector3(0.56, 0.008, 0.025)), Vector3(0.0, -0.039, -0.39), Color("cfaa61"), self)
-	_add_panel("BackBottomTrim", _box(Vector3(0.56, 0.008, 0.025)), Vector3(0.0, -0.039, 0.39), Color("cfaa61"), self)
-	_add_panel("BackLeftTrim", _box(Vector3(0.025, 0.008, 0.76)), Vector3(-0.27, -0.039, 0.0), Color("cfaa61"), self)
-	_add_panel("BackRightTrim", _box(Vector3(0.025, 0.008, 0.76)), Vector3(0.27, -0.039, 0.0), Color("cfaa61"), self)
-	_add_panel("BackInnerTop", _box(Vector3(0.36, 0.008, 0.018)), Vector3(0.0, -0.038, -0.25), Color("6f9a9e"), self)
-	_add_panel("BackInnerBottom", _box(Vector3(0.36, 0.008, 0.018)), Vector3(0.0, -0.038, 0.25), Color("6f9a9e"), self)
-	_add_panel("BackInnerLeft", _box(Vector3(0.018, 0.008, 0.44)), Vector3(-0.19, -0.038, 0.0), Color("6f9a9e"), self)
-	_add_panel("BackInnerRight", _box(Vector3(0.018, 0.008, 0.44)), Vector3(0.19, -0.038, 0.0), Color("6f9a9e"), self)
+	var back_plane := PlaneMesh.new()
+	back_plane.size = Vector2(CARD_WIDTH, CARD_HEIGHT)
+	back_plane.subdivide_width = 0
+	back_plane.subdivide_depth = 0
+	var back := _add_panel("CardBack", back_plane, Vector3(0.0, -face_half, 0.0), Color.WHITE, self)
+	back.rotation.x = PI
+	back.material_override = _back_material
+	back.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# Rank-coloured pips above and below the centre glyph.
-	var pip_mesh := _box(Vector3(0.064, 0.008, 0.064))
-	_pip_top = _add_panel("TopPip", pip_mesh, Vector3(0.0, 0.0385, -0.31), Color("9a6c2f"), self)
-	_pip_top.rotation.y = PI * 0.25
-	_pip_bottom = _add_panel("BottomPip", pip_mesh, Vector3(0.0, 0.0385, 0.31), Color("9a6c2f"), self)
-	_pip_bottom.rotation.y = PI * 0.25
-
-	_front_label = Label3D.new()
-	_front_label.name = "RankLabel"
-	_front_label.position = Vector3(0.0, 0.041, 0.0)
-	_front_label.rotation.x = -PI * 0.5
-	_front_label.font_size = 64
-	_front_label.pixel_size = 0.0038
-	_front_label.modulate = Color("27363a")
-	_front_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_front_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_front_label.no_depth_test = false
-	add_child(_front_label)
-
-	_corner_top = _make_corner_label("TopCornerRank", Vector3(-0.21, 0.041, -0.36), 0.0)
-	_corner_bottom = _make_corner_label("BottomCornerRank", Vector3(0.21, 0.041, 0.36), PI)
-
-	_back_mark = Label3D.new()
-	_back_mark.name = "BackDiamond"
-	_back_mark.text = "◇"
-	_back_mark.position = Vector3(0.0, -0.041, 0.0)
-	_back_mark.rotation.x = PI * 0.5
-	_back_mark.font_size = 60
-	_back_mark.pixel_size = 0.003
-	_back_mark.modulate = Color("e1bc6c")
-	_back_mark.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_back_mark.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	add_child(_back_mark)
-	_update_rank_text()
+	_update_face_texture()
 
 
-func _make_corner_label(node_name: String, pos: Vector3, yaw: float) -> Label3D:
-	var lbl := Label3D.new()
-	lbl.name = node_name
-	lbl.position = pos
-	lbl.rotation = Vector3(-PI * 0.5, yaw, 0.0)
-	lbl.font_size = 32
-	lbl.pixel_size = 0.0024
-	lbl.modulate = Color("27363a")
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.no_depth_test = false
-	add_child(lbl)
-	return lbl
-
-
-func _box(size: Vector3) -> BoxMesh:
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	return mesh
+func _make_face_material() -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	material.albedo_color = Color.WHITE
+	material.disable_receive_shadows = true
+	return material
 
 
 func _add_panel(node_name: String, mesh: Mesh, pos: Vector3, color: Color, parent: Node3D) -> MeshInstance3D:
@@ -169,27 +158,19 @@ func _add_panel(node_name: String, mesh: Mesh, pos: Vector3, color: Color, paren
 	var material := StandardMaterial3D.new()
 	material.albedo_color = color
 	material.roughness = 0.9
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	# Unshaded: the card pass has its own world with no lights attached.
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	instance.layers = render_layer
 	instance.material_override = material
 	parent.add_child(instance)
 	return instance
 
 
-func _update_rank_text() -> void:
-	if _front_label == null:
+func _update_face_texture() -> void:
+	if _front_material == null:
 		return
-	var short_name: String = FACE_SYMBOLS[rank]
-	_front_label.text = short_name
-	_front_label.font_size = 46 if rank == 0 else 64
-	var accent: Color = RANK_ACCENTS[rank]
-	_front_label.modulate = accent.darkened(0.45)
-	for corner in [_corner_top, _corner_bottom]:
-		if corner != null:
-			corner.text = short_name
-			corner.font_size = 20 if rank == 0 else 28
-			corner.modulate = accent.darkened(0.25)
-	for pip in [_pip_top, _pip_bottom]:
-		if pip != null and pip.material_override is StandardMaterial3D:
-			(pip.material_override as StandardMaterial3D).albedo_color = accent
+	_front_material.albedo_texture = _load_texture(face_texture_name(rank, suit_variant))
 
 
 func _apply_face_state() -> void:

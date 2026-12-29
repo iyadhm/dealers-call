@@ -33,6 +33,8 @@ func _build() -> void:
 	_add_box(_idle, "PaperTop", Vector3(0.362, 0.014, 0.508), Vector3(0.0, 0.077, 0.0), paper)
 	var top_card: Node3D = CardScene.instantiate()
 	top_card.name = "DeckTopCard"
+	# The deck sits in the pixel room pass, so its top card stays on layer 1.
+	top_card.set("render_layer", 1)
 	top_card.position = Vector3(0.0, 0.100, 0.0)
 	top_card.scale = Vector3.ONE * 0.5
 	_idle.add_child(top_card)
