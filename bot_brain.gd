@@ -76,6 +76,16 @@ const OFFER_WEAKNESS_FRACTION: Dictionary = {
 }
 const OFFER_FRACTION_JITTER := 0.10
 
+## Re-offer after a refusal: the offerer may change the price while requests
+## remain (3 per round). Only a bot that would fold rather than challenge keeps
+## bargaining, and it asks for less than the price the dealer just refused.
+const REOFFER_CHANCE: Dictionary = {
+	PROFILE_CAUTIOUS: 0.65,
+	PROFILE_BOLD: 0.45,
+	PROFILE_DEAL: 0.85,
+}
+const REOFFER_CUT := 0.65
+
 ## Equity cache keyed by sorted hand, e.g. "[0, 1, 2, 4]".
 static var _equity_cache: Dictionary = {}
 
@@ -171,6 +181,26 @@ static func decide_offer(hand: Array, own_bankroll: int, dealer_bankroll: int, p
 	fraction *= 1.0 + _jitter(rng, OFFER_FRACTION_JITTER)
 	var amount: int = clampi(int(round(fraction * float(dealer_bankroll))), 1, dealer_bankroll)
 	return {"request": true, "amount": amount, "challenge_if_skipped": false}
+
+
+## Offerer's decision after the dealer refused its request.
+## Returns {"request": bool, "amount": int, "challenge": bool}.
+## `requests_left` is how many of the round's 3 requests are still unused.
+## A bot that would challenge refuses to bargain and challenges instead. A bot
+## that would fold makes a new, lower request while requests remain and its
+## profile is willing; otherwise it folds.
+static func decide_reoffer(hand: Array, dealer_bankroll: int, last_amount: int, profile: String, rng: RandomNumberGenerator, requests_left: int) -> Dictionary:
+	var resolved: String = _resolve_profile(profile)
+	if decide_challenge(hand, resolved, rng):
+		return {"request": false, "amount": 0, "challenge": true}
+	if requests_left <= 0 or dealer_bankroll <= 0 or last_amount <= 0 or not _is_valid_hand(hand):
+		return {"request": false, "amount": 0, "challenge": false}
+	if not _chance(rng, float(REOFFER_CHANCE[resolved])):
+		return {"request": false, "amount": 0, "challenge": false}
+	var fraction: float = REOFFER_CUT * (1.0 + _jitter(rng, OFFER_FRACTION_JITTER))
+	var cap: int = mini(last_amount, dealer_bankroll)
+	var amount: int = clampi(int(round(float(last_amount) * fraction)), 1, maxi(1, cap))
+	return {"request": true, "amount": amount, "challenge": false}
 
 
 ## Dealer answers an offer: true = accept and pay, false = refuse.

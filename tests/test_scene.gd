@@ -83,6 +83,68 @@ func _run() -> void:
 	var hud = main.hud
 
 	# -----------------------------------------------------------------------
+	_current = "boot_main_menu"
+	# -----------------------------------------------------------------------
+	check(hud.is_main_menu_open(), "main menu shows at boot")
+	check(not hud.is_menu_open(), "in-game menu hidden while the main menu shows")
+	check(c.players.is_empty() and not main.is_dealing(), "no match runs before Play")
+	expect_eq(hud._char_grid.get_child_count(), GameController.BOT_ROSTER.size(), "main menu offers every character")
+	expect_eq(GameController.BOT_ROSTER.size(), 8, "eight characters in the roster")
+	# Winning prize picker in the main menu (default $10,000,000).
+	check(hud._prize_option != null and hud.get_profile().get("win_target", 0) == GameController.WIN_TARGET, "winning prize defaults to $10,000,000")
+	hud._prize_option.select(0)
+	hud._on_prize_selected(0)
+	expect_eq(hud.get_profile().get("win_target", 0), 1000000, "prize picker updates the profile")
+	hud._prize_option.select(2)
+	hud._on_prize_selected(2)
+	expect_eq(hud.get_profile().get("win_target", 0), 10000000, "prize picker returns to $10,000,000")
+	check(hud._win_overlay != null and not hud._win_overlay.visible, "win screen starts hidden")
+	check(hud._char_buttons.has("malek") and hud._char_buttons.has("ziad") and hud._char_buttons.has("farida"), "new characters are selectable")
+	check(hud._help_overlay != null and not hud._help_overlay.visible, "How to Play page starts hidden")
+	hud._on_help_pressed()
+	check(hud._help_overlay.visible, "How to Play opens from the menu")
+	hud._on_close_help_pressed()
+	check(not hud._help_overlay.visible, "How to Play closes again")
+	check(hud._main_menu_overlay.find_child("Online*", true, false) == null, "no online button is shown yet")
+	# Location picker: Campus Terrace is the default map and Observatory swaps live.
+	check(hud._map_buttons.has("terrace") and hud._map_buttons.has("observatory"), "main menu offers both locations")
+	expect_eq(main.current_map_id, "terrace", "campus terrace is the default map")
+	check(main.room.has_method("_build_kiosk"), "terrace map is loaded at boot")
+	check(main.audio.get_ambience_mode() == "campus", "terrace map plays the busy campus ambience")
+	check(main.room._preview_character != null, "current character preview stands in the scene before picking")
+	hud._on_map_pressed("observatory")
+	await process_frame
+	expect_eq(main.current_map_id, "observatory", "choosing Observatory swaps the map behind the menu")
+	check(not main.room.has_method("_build_kiosk"), "observatory map is the night room")
+	check(main.audio.get_ambience_mode() == "room", "observatory map plays the room ambience")
+	check(main.room._preview_character != null, "character preview stands in the observatory too")
+	hud._on_map_pressed("terrace")
+	await process_frame
+	expect_eq(main.current_map_id, "terrace", "choosing Campus Terrace swaps back")
+	check(main.room.has_method("_build_kiosk") and main.room._preview_character != null, "terrace reloads with the character preview")
+	# Pick a name and a character, then press Play.
+	hud._name_edit.text = "Ace"
+	hud._on_name_changed("Ace")
+	hud._on_character_pressed("youssef")
+	check(hud._player_character == "youssef", "character pick updates the profile")
+	check(hud.get_profile().get("name", "") == "Ace", "profile keeps the typed name")
+	check(main.room._preview_character != null and main.room._preview_character.get_child_count() > 5, "chosen character shows in the scene during selection")
+	check(hud.get_profile().get("map", "") == "terrace", "profile carries the chosen location")
+	hud._on_play_pressed()
+	check(not hud.is_main_menu_open(), "Play closes the main menu")
+	check(main.room._preview_character == null, "Play removes the preview character from the table")
+	check(c.players.size() == 4, "Play starts a 4-seat match")
+	expect_eq(c.win_target, GameController.WIN_TARGET, "match uses the chosen winning prize")
+	expect_eq(c.players[0].name, "Ace", "human seat carries the typed name")
+	expect_eq(c.players[0].accent, Color("9fb6c9"), "human seat uses the chosen character's color")
+	var seen_chars: Array[String] = ["youssef"]
+	for i in range(1, c.players.size()):
+		var cid: String = c.players[i].character_id
+		check(cid != "" and not seen_chars.has(cid), "bot seat %d uses a different character (%s)" % [i, cid])
+		seen_chars.append(cid)
+		expect_eq(main.room._bot_character_ids.get(i, ""), cid, "room renders bot seat %d as its character" % i)
+
+	# -----------------------------------------------------------------------
 	_current = "boot_and_initial_deal_animation"
 	# -----------------------------------------------------------------------
 	check(c != null, "controller exists")
@@ -136,7 +198,7 @@ func _run() -> void:
 	check(hud._look_hint.text.contains("look around"), "top bar hint explains ESC look mode")
 
 	# With reduced_motion=false at boot, shuffle + deal animation should be active and skippable.
-	check(main.is_dealing(), "deal animation starts at boot")
+	check(main.is_dealing(), "deal animation starts after Play")
 	check(main.deck.is_shuffling(), "table deck plays riffle shuffle")
 	check(hud.is_presentation_busy(), "HUD locks actions during deal animation")
 	# Pressing Space skips the deal animation immediately.
@@ -169,6 +231,32 @@ func _run() -> void:
 	main.view.reset_view()
 
 	# -----------------------------------------------------------------------
+	_current = "speaker_turn_glance"
+	# -----------------------------------------------------------------------
+	# Stop the bot pacer so no other state change overrides the glance under test.
+	main._bot_timer.stop()
+	main.view.clear_glance()
+	await _wait(0.3)
+	check(absf(main.view.get_glance_yaw()) < 0.01, "no glance offset when nobody is acting")
+	main.view.glance_at(Vector3(-2.2, 2.0, -3.0))
+	await _wait(1.0)
+	var glance_yaw: float = main.view.get_glance_yaw()
+	check(glance_yaw > 0.1, "glance_at turns the camera toward a bot on the left (yaw=%.2f)" % glance_yaw)
+	var forward_dir: Vector3 = -main.view.camera.global_transform.basis.z
+	check(forward_dir.x < -0.02, "camera forward actually points left toward the speaker")
+	check(absf(glance_yaw) <= deg_to_rad(main.view.GLANCE_MAX_DEG) + 0.001, "glance stays within the clamp")
+	check(absf(main.view.rotation.y) < 0.0001, "glance does not change the player's look yaw")
+	main.view.reduced_motion = true
+	await _wait(0.9)
+	check(absf(main.view.get_glance_yaw()) < 0.03, "reduced camera motion turns the glance off")
+	main.view.reduced_motion = false
+	main.view.clear_glance()
+	await _wait(0.9)
+	main.view.reset_view()
+	main._maybe_schedule_bot()
+	await process_frame
+
+	# -----------------------------------------------------------------------
 	_current = "human_dealer_double_hotkey_and_showdown_theatre"
 	# -----------------------------------------------------------------------
 	var human_seed: int = _find_seed(4, GameController.HUMAN_INDEX)
@@ -183,6 +271,19 @@ func _run() -> void:
 	_check_dealer_marker(main, c, "dealer marker at human seat")
 	check(hud._hand_label.text.contains("YOUR HAND"), "hand summary visible")
 	check(hud._hand_label.text.contains("Ace") or hud._hand_label.text.contains("King") or hud._hand_label.text.contains("Queen") or hud._hand_label.text.contains("Joker") or hud._hand_label.text.contains("10"), "hand summary lists cards")
+
+	# Match point callout: one win away from the target shows the banner.
+	hud.refresh()
+	var mp_before: int = c.players[0].bankroll
+	c.players[0].bankroll = 5000000
+	hud.refresh()
+	check(hud._match_point_label.visible, "match point banner shows at $5,000,000 (one double from $10,000,000)")
+	check(hud._match_point_label.text.contains("MATCH POINT") and hud._match_point_label.text.contains("You"), "match point banner names the seat at match point")
+	c.players[0].bankroll = 4000000
+	hud.refresh()
+	check(not hud._match_point_label.visible, "match point banner hides when one win is not enough")
+	c.players[0].bankroll = mp_before
+	hud.refresh()
 
 	# Hotkey D doubles.
 	hud._unhandled_key_input(_key(KEY_D))
@@ -214,12 +315,14 @@ func _run() -> void:
 			main.skip_animations()
 			await process_frame
 	expect_eq(hud._result_panel.visible, true, "result review panel visible after showdown reveal")
-	check(hud._result_body.text.length() > 20, "result panel lists revealed hands")
+	check(hud.result_text().length() > 20, "result panel lists revealed hands")
 	check(hud._result_title.text.contains("ROUND 1") or hud._result_title.text.contains("MATCH OVER"), "result title set")
 	check(hud._btn_next.visible, "Next Round button visible")
 	check(hud._btn_next.text.contains("Next Round"), "Next Round label set")
 	check(not hud._log_panel.visible, "Table Talk log hides while the showdown view owns the felt")
 	check(hud._log_label.text.length() > 0, "table log keeps its entries")
+	check(not hud._log_label.text.contains("TABLE TALK"), "log label holds events only")
+	check(hud.result_text().contains("WIN") or hud.result_text().contains("LOSE") or hud.result_text().contains("TIE"), "result table shows word badges")
 	var showdown_result_rect: Rect2 = hud._result_panel.get_global_rect()
 	var showdown_action_rect: Rect2 = hud._action_panel.get_global_rect()
 	check(Rect2(0.0, 0.0, 1280.0, 720.0).encloses(showdown_result_rect), "scorecard panel stays inside the window")
@@ -250,7 +353,11 @@ func _run() -> void:
 	check(not main.is_showdown_active(), "showdown theatre cleared for round 2")
 	check(not main.view.is_cinematic(), "camera returned to seated control for round 2")
 	expect_eq(hud._result_panel.visible, false, "result panel hidden in new round")
-	check(hud._log_panel.visible, "table log returns after the showdown view ends")
+	check(not hud._log_panel.visible, "log panel stays closed in normal play until asked for")
+	hud._toggle_log()
+	check(hud._log_panel.visible, "Log button opens the table log")
+	hud._toggle_log()
+	check(not hud._log_panel.visible, "Log button closes the table log again")
 	expect_eq(hud._result_panel.offset_left, -452.0, "scorecard panel returns to wide layout in normal play")
 	expect_eq(main.cards_root.get_child_count(), 4, "cards rebuilt for round 2")
 	_check_cards(main, c, "new round cards reset face down for bots")
@@ -295,7 +402,8 @@ func _run() -> void:
 	check(await _wait_until(func() -> bool: return c.phase == "challenge_decision", 4.0), "dealer bot refuses the offer")
 	expect_eq(c.current_offerer, 0, "human decides challenge or fold after refusal")
 	check(hud._btn_challenge.visible and hud._btn_fold.visible, "Challenge/Fold visible after refusal")
-	check(not hud._offer_row.visible, "offer row hidden in challenge decision")
+	check(hud._offer_row.visible, "offer row stays visible after refusal so the request can be changed")
+	check(hud._offer_hint.text.contains("2 left"), "offer hint shows 2 requests left after the first refusal")
 	check(not hud._waiting_label.visible, "no waiting label while human decides")
 	hud._unhandled_key_input(_key(KEY_C))
 	await process_frame
@@ -308,6 +416,48 @@ func _run() -> void:
 	check(hud._log_label.text.contains("Showdown") or hud._log_label.text.contains("dealer") or hud._log_label.text.length() > 0, "log populated after showdown")
 	_check_cards(main, c, "offer flow showdown reveal")
 	expect_eq(hud._btn_next.text.contains("Next Round") or hud._btn_next.text.contains("New Match"), true, "next button label set")
+
+	# -----------------------------------------------------------------------
+	_current = "win_screen_and_custom_prize"
+	# -----------------------------------------------------------------------
+	hud.set_win_target(200000)
+	expect_eq(c.win_target, 200000, "winning prize can be set to $200,000")
+	c.start_match(4, human_seed)
+	main.skip_animations()
+	await process_frame
+	_set_hand(c, 0, [4, 4, 4, 4])
+	for i in range(1, 4):
+		_set_hand(c, i, [0, 1, 2, 3])
+	check(not hud._win_overlay.visible, "win screen stays hidden during the last round")
+	hud._unhandled_key_input(_key(KEY_D))
+	await process_frame
+	var win_waited: float = 0.0
+	while win_waited < 20.0 and c.phase != "round_end" and c.phase != "game_over":
+		if c.can_human_respond_offer():
+			hud._unhandled_key_input(_key(KEY_N))
+		await create_timer(0.2).timeout
+		win_waited += 0.2
+	expect_eq(c.phase, "game_over", "round win at the custom prize ends the match")
+	expect_eq(c.match_winner, 0, "human takes the match")
+	if main.is_showdown_animating():
+		main.skip_animations()
+	await process_frame
+	await process_frame
+	check(hud._win_overlay.visible, "win screen shows after the showdown reveal")
+	check(hud._win_title.text == "YOU WIN!", "win screen shows YOU WIN for the human winner")
+	check(hud.win_text().contains("PRIZE") and hud.win_text().contains("200,000"), "win screen shows the custom prize")
+	check(hud.win_text().contains("Final bankroll"), "win screen shows the winner's bankroll")
+	check(hud.result_text().length() > 0, "result panel still holds the last round")
+	hud._on_win_again_pressed()
+	await process_frame
+	main.skip_animations()
+	await process_frame
+	expect_eq(c.round_number, 1, "Play Again starts a new match")
+	expect_eq(c.phase, "dealer_choice", "new match is at dealer choice")
+	expect_eq(c.win_target, 200000, "Play Again keeps the custom prize")
+	check(not hud._win_overlay.visible, "win screen hides in the new match")
+	hud.set_win_target(GameController.WIN_TARGET)
+	expect_eq(c.win_target, GameController.WIN_TARGET, "prize reset to $10,000,000 for later tests")
 
 	# -----------------------------------------------------------------------
 	_current = "menu_new_match_seat_counts"
@@ -354,7 +504,7 @@ func _run() -> void:
 	main.view.set_looking(false)
 	check(not hud._reticle.visible, "reticle hidden when cursor is free")
 	check(hud._look_hint.text.contains("look around"), "hint explains how to resume look mode")
-	expect_eq(hud._log_panel.offset_right - hud._log_panel.offset_left <= 236.0, true, "Table Talk panel stays narrow")
+	expect_eq(hud._log_panel.offset_right - hud._log_panel.offset_left <= 380.0, true, "Table Talk panel stays compact")
 	var esc := _key(KEY_ESCAPE)
 	main.view._input(esc)
 	check(main.view.is_looking(), "ESC toggles back into look mode")

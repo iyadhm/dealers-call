@@ -6,6 +6,7 @@ extends Node3D
 ## only; all rules and decisions live in GameController.
 
 const RoomScene := preload("res://Room.tscn")
+const TerraceScript := preload("res://terrace.gd")
 const CardScene := preload("res://Card3D.tscn")
 const DeckScript := preload("res://deck_3d.gd")
 const HudScript := preload("res://hud.gd")
@@ -14,6 +15,14 @@ const AudioScript := preload("res://audio.gd")
 
 const SETTINGS_PATH := "user://dealers_call_settings.cfg"
 const DEFAULT_SEATS := 4
+## Playable locations (maps). "terrace" is the campus courtyard; "observatory"
+## is the original night card room.
+const MAP_TERRACE := "terrace"
+const MAP_OBSERVATORY := "observatory"
+const MAP_IDS: Array[String] = ["terrace", "observatory"]
+const DEFAULT_MAP := "terrace"
+## Where the main-menu character preview stands, in view of the seat camera.
+const PREVIEW_POSITION := Vector3(2.45, 0.0, 1.15)
 ## Mandatory 3D pixelation: the room renders at 1/3 resolution (426x240 at the
 ## 1280x720 base) and is upscaled 3x with nearest filtering. Not a setting.
 const PIXEL_SHRINK := 3
@@ -50,10 +59,17 @@ const DEFAULT_SETTINGS: Dictionary = {
 	"reduced_motion": false,
 	"sfx_volume": 0.7,
 	"sfx_muted": false,
+	"room_volume": AudioScript.DEFAULT_ROOM_VOLUME,
+	"player_name": "Player",
+	"player_character": GameController.DEFAULT_HUMAN_CHARACTER,
+	"map": DEFAULT_MAP,
+	"hud_scale": 1.0,
+	"win_target": GameController.WIN_TARGET,
 }
 
 var controller: GameController
 var room: Node3D
+var current_map_id: String = ""
 var view: Node3D
 var hud: CanvasLayer
 var audio: Node
@@ -97,6 +113,11 @@ func _ready() -> void:
 	add_child(hud)
 	hud.bind(controller)
 	hud.settings_changed.connect(_on_settings_changed)
+	hud.start_game_requested.connect(_on_start_game_requested)
+	hud.leave_to_menu_requested.connect(_on_leave_to_main_menu)
+	hud.quit_requested.connect(_on_quit_requested)
+	hud.map_changed.connect(_on_map_changed)
+	hud.character_preview_requested.connect(_on_character_preview_requested)
 	hud.apply_settings(_settings)
 
 	_connect_controller()
@@ -106,8 +127,10 @@ func _ready() -> void:
 	# (also when the window opens unfocused from the editor). Esc grabs the
 	# mouse for look mode.
 	view.set_looking(false)
-
-	controller.start_match(DEFAULT_SEATS)
+	# Boot shows the main menu over the chosen location; a match starts on Play.
+	_load_map(str(_settings.get("map", DEFAULT_MAP)))
+	hud.show_main_menu()
+	_sync_main_menu_preview()
 
 
 func _exit_tree() -> void:
@@ -208,6 +231,130 @@ func _update_hud_world_overlays() -> void:
 	hud.update_world_overlays(bot_markers, showdown_markers)
 
 
+## Loads a playable location (map) into the pixel world viewport. Safe to call
+## while a match is running: cards and dealer marker are rebuilt on the new map.
+func _load_map(map_id: String) -> void:
+	if not MAP_IDS.has(map_id):
+		map_id = DEFAULT_MAP
+	if map_id == current_map_id and room != null and is_instance_valid(room):
+		return
+	current_map_id = map_id
+	if room != null and is_instance_valid(room):
+		world_viewport.remove_child(room)
+		room.queue_free()
+	if map_id == MAP_TERRACE:
+		room = TerraceScript.new()
+	else:
+		room = RoomScene.instantiate()
+	room.name = "Room"
+	world_viewport.add_child(room)
+	world_viewport.move_child(room, 0)
+	room.reduced_motion = bool(_settings.get("reduced_motion", false))
+	if audio != null:
+		audio.set_ambience_mode("campus" if map_id == MAP_TERRACE else "room")
+	if controller != null and controller.players.size() > 0:
+		_rebuild_cards()
+		_update_dealer_marker(false)
+		_sync_room_visuals()
+
+
+func _on_map_changed(map_id: String) -> void:
+	if not MAP_IDS.has(map_id):
+		return
+	_settings["map"] = map_id
+	_save_settings()
+	_load_map(map_id)
+	if hud != null and hud.is_main_menu_open():
+		_sync_main_menu_preview()
+
+
+func _on_character_preview_requested(character_id: String) -> void:
+	if hud == null or not hud.is_main_menu_open():
+		return
+	if room == null or view == null:
+		return
+	view.reset_view()
+	room.show_preview_character(character_id, PREVIEW_POSITION, 180.0)
+
+
+## While the main menu is open the chosen character stands in the room beside
+## the menu panel, on the selected map.
+func _sync_main_menu_preview() -> void:
+	if hud == null or room == null or view == null:
+		return
+	if not hud.is_main_menu_open():
+		return
+	view.reset_view()
+	var profile: Dictionary = hud.get_profile()
+	room.show_preview_character(str(profile.get("character", "")), PREVIEW_POSITION, 180.0)
+
+
+## Main menu / in-game menu Play: start a match with the chosen name,
+## character, location and table size. Bots come from the other seven characters.
+func _on_start_game_requested(profile: Dictionary) -> void:
+	var player_name: String = str(profile.get("name", _settings.get("player_name", "Player"))).strip_edges()
+	if player_name == "":
+		player_name = "Player"
+	var character: String = str(profile.get("character", _settings.get("player_character", GameController.DEFAULT_HUMAN_CHARACTER)))
+	if GameController.character_info(character).is_empty():
+		character = GameController.DEFAULT_HUMAN_CHARACTER
+	var seats: int = clampi(int(profile.get("seats", DEFAULT_SEATS)), GameController.MIN_SEATS, GameController.MAX_SEATS)
+	var map_id: String = str(profile.get("map", _settings.get("map", DEFAULT_MAP)))
+	if not MAP_IDS.has(map_id):
+		map_id = DEFAULT_MAP
+	var win_target_value: int = maxi(1, int(profile.get("win_target", _settings.get("win_target", GameController.WIN_TARGET))))
+	_settings["player_name"] = player_name
+	_settings["player_character"] = character
+	_settings["map"] = map_id
+	_settings["win_target"] = win_target_value
+	_save_settings()
+	if hud != null and hud.is_menu_open():
+		hud.close_menu()
+	if view != null and view.is_looking():
+		view.set_looking(false)
+	_load_map(map_id)
+	if room != null:
+		room.clear_preview_character()
+	controller.set_win_target(win_target_value)
+	controller.start_match(seats, 0, player_name, character, _pick_bot_ids(seats, character))
+
+
+func _pick_bot_ids(seats: int, human_character: String) -> Array[String]:
+	var pool: Array[String] = []
+	for id in GameController.character_ids():
+		if id != human_character:
+			pool.append(id)
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for i in range(pool.size() - 1, 0, -1):
+		var j: int = rng.randi_range(0, i)
+		var tmp: String = pool[i]
+		pool[i] = pool[j]
+		pool[j] = tmp
+	var picked: Array[String] = []
+	for i in range(mini(seats - 1, pool.size())):
+		picked.append(pool[i])
+	return picked
+
+
+func _on_leave_to_main_menu() -> void:
+	if _bot_timer != null:
+		_bot_timer.stop()
+	if _dealing_active or _showdown_animating:
+		skip_animations()
+	if view != null:
+		view.set_looking(false)
+	if room != null:
+		room.clear_preview_character()
+	if hud != null:
+		hud.show_main_menu()
+	_sync_main_menu_preview()
+
+
+func _on_quit_requested() -> void:
+	get_tree().quit()
+
+
 func _connect_controller() -> void:
 	controller.state_changed.connect(_on_state_changed)
 	controller.cards_dealt.connect(_on_cards_dealt)
@@ -222,6 +369,9 @@ func _connect_controller() -> void:
 # ---------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	if hud != null and hud.is_main_menu_open():
+		# The front screen owns all input; a click must not skip a deal behind it.
+		return
 	if hud != null and hud.is_menu_open():
 		if event is InputEventKey:
 			var key_ev := event as InputEventKey
@@ -328,9 +478,7 @@ func _build_world_viewport() -> void:
 	world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	world_container.add_child(world_viewport)
 
-	room = RoomScene.instantiate()
-	room.name = "Room"
-	world_viewport.add_child(room)
+	# The room/map itself is added by _load_map() once audio and view exist.
 
 	# Cards live in the native-resolution pass (same world coordinates as the
 	# room: both roots sit at the origin).
@@ -1193,24 +1341,50 @@ func _on_state_changed() -> void:
 	_maybe_schedule_bot()
 
 
+func _acting_bot_index() -> int:
+	if controller == null or _dealing_active or _showdown_active:
+		return -1
+	if hud != null and hud.is_main_menu_open():
+		return -1
+	var acting: int = -1
+	match controller.phase:
+		GameController.PHASE_DEALER_CHOICE, GameController.PHASE_OFFER_RESPONSE:
+			acting = controller.dealer_index
+		GameController.PHASE_OFFERS, GameController.PHASE_CHALLENGE_DECISION:
+			acting = controller.current_offerer
+	return acting if acting > 0 else -1
+
+
 func _sync_room_visuals() -> void:
 	if room == null or controller == null:
 		return
+	if controller.players.size() > 1 and room.has_method("set_bot_characters"):
+		var bot_ids: Array = []
+		for i in range(1, controller.players.size()):
+			bot_ids.append(controller.players[i].character_id)
+		room.set_bot_characters(bot_ids)
+	var acting: int = -1
+	if not _dealing_active and not _showdown_active:
+		match controller.phase:
+			GameController.PHASE_DEALER_CHOICE, GameController.PHASE_OFFER_RESPONSE:
+				acting = controller.dealer_index
+			GameController.PHASE_OFFERS, GameController.PHASE_CHALLENGE_DECISION:
+				acting = controller.current_offerer
 	if room.has_method("update_seat_visuals"):
-		var acting: int = -1
-		if not _dealing_active and not _showdown_active:
-			match controller.phase:
-				GameController.PHASE_DEALER_CHOICE, GameController.PHASE_OFFER_RESPONSE:
-					acting = controller.dealer_index
-				GameController.PHASE_OFFERS, GameController.PHASE_CHALLENGE_DECISION:
-					acting = controller.current_offerer
 		room.update_seat_visuals(controller.players, acting, controller.dealer_index)
+	# Turn the view gently toward the bot who is deciding.
+	if view != null:
+		var acting_bot: int = _acting_bot_index()
+		if acting_bot > 0 and not bool(_settings.get("reduced_motion", false)):
+			view.glance_at(room.get_seat_marker(acting_bot).global_position + Vector3(0.0, 1.95, 0.0))
+		else:
+			view.clear_glance()
 
 
 func _maybe_schedule_bot() -> void:
 	if controller == null or _bot_timer == null:
 		return
-	if _dealing_active or _showdown_animating:
+	if _dealing_active or _showdown_animating or (hud != null and hud.is_main_menu_open()):
 		_bot_timer.stop()
 		return
 	if not controller.has_pending_bot_action():
@@ -1239,7 +1413,7 @@ func _bot_delay_for_phase() -> float:
 
 func _on_bot_timer_timeout() -> void:
 	_bot_timer.stop()
-	if _dealing_active or _showdown_animating:
+	if _dealing_active or _showdown_animating or (hud != null and hud.is_main_menu_open()):
 		return
 	if controller != null and controller.has_pending_bot_action():
 		controller.advance_bot_action()
@@ -1288,6 +1462,11 @@ func _apply_settings(settings: Dictionary, save: bool = true) -> void:
 	if audio != null:
 		audio.set_volume(float(_settings.get("sfx_volume", 0.7)))
 		audio.set_muted(bool(_settings.get("sfx_muted", false)))
+		audio.set_room_volume(float(_settings.get("room_volume", AudioScript.DEFAULT_ROOM_VOLUME)))
+	if hud != null:
+		hud.set_hud_scale(float(_settings.get("hud_scale", 1.0)))
+	if controller != null:
+		controller.set_win_target(int(_settings.get("win_target", GameController.WIN_TARGET)))
 	# The 3D pixelation is fixed by PIXEL_SHRINK and intentionally not a setting.
 	if world_container != null:
 		world_container.stretch_shrink = PIXEL_SHRINK

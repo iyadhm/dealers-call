@@ -75,6 +75,22 @@ func _run() -> void:
 	var c: GameController = _main.controller
 	var hud: Variant = _main.hud
 
+	# 0) Main menu (terrace map + character preview), then observatory variant.
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await _shot("00_main_menu.png")
+	# HUD size option check: 125% scales the whole menu.
+	hud.set_hud_scale(1.25)
+	await _shot("00d_main_menu_hud_125.png")
+	hud.set_hud_scale(1.0)
+	hud._on_character_pressed("ziad")
+	await _shot("00c_main_menu_ziad.png")
+	hud._on_map_pressed("observatory")
+	await _shot("00b_main_menu_observatory.png")
+	hud._on_map_pressed("terrace")
+	hud._on_character_pressed("malek")
+	_main.room.clear_preview_character()
+	hud._set_main_menu_visible(false)
+
 	# 1) Initial 4-seat deal with human as dealer (settled).
 	var human_seed: int = _find_seed(4, 0)
 	c.start_match(4, human_seed)
@@ -149,20 +165,56 @@ func _run() -> void:
 		_main.skip_animations()
 		await process_frame
 
-	# 4) Menu overlay.
+	# 4) Menu overlay and the separate How to Play page.
 	hud._set_menu_visible(true)
 	await _shot("04_menu.png")
 	hud._set_menu_visible(false)
+	hud._on_help_pressed()
+	await _shot("04b_how_to_play.png")
+	hud._on_close_help_pressed()
 
-	# 5) Five-seat table.
+	# 5) Five-seat table, then the same table with the Log panel open.
 	c.start_match(5, 17)
 	_main.skip_animations()
 	await _shot("05_five_seats.png")
+	hud._toggle_log()
+	await _shot("05b_five_seats_log.png")
+	hud._toggle_log()
 
 	# 6) Three-seat table.
 	c.start_match(3, 11)
 	_main.skip_animations()
 	await _shot("06_three_seats.png")
+
+	# 7) The new characters at one table (player as Karim, four new bots).
+	var new_bots: Array[String] = ["nour", "farida", "ziad", "youssef"]
+	c.start_match(5, 17, "Ace", "karim", new_bots)
+	_main.skip_animations()
+	await _shot("07_new_characters.png")
+
+	# 8) Win screen with a custom winning prize ($200,000, human takes the match).
+	hud.set_win_target(200000)
+	c.start_match(4, human_seed)
+	_main.skip_animations()
+	_set_hand(c, 0, [4, 4, 4, 4])
+	for i in range(1, 4):
+		_set_hand(c, i, [0, 1, 2, 3])
+	_main._rebuild_cards()
+	c.human_double()
+	var win_guard: int = 0
+	while c.phase != "round_end" and c.phase != "game_over" and win_guard < 100:
+		if c.has_pending_bot_action():
+			c.advance_bot_action()
+		elif c.can_human_respond_offer():
+			c.human_respond_offer(false)
+		else:
+			break
+		win_guard += 1
+	await create_timer(2.4).timeout
+	_main.skip_animations()
+	await create_timer(0.2).timeout
+	await _shot("08_win_screen.png")
+	hud.set_win_target(GameController.WIN_TARGET)
 
 	print("capture complete")
 	quit(0)

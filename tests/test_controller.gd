@@ -54,12 +54,13 @@ func _initialize() -> void:
 		["takeover_priority_and_second_dealer", _test_takeover_priority_and_second_dealer],
 		["takeover_all_pass_no_winner", _test_takeover_all_pass_no_winner],
 		["human_dealer_offer_accept_refuse_and_multi_winners", _test_human_dealer_offer_accept_refuse_and_multi_winners],
-		["bot_dealer_refuses_human_offer", _test_bot_dealer_refuses_human_offer],
+		["three_deal_requests_then_challenge_or_fold", _test_three_deal_requests_then_challenge_or_fold],
 		["dealer_pays_offer_to_zero_eliminated_takeover", _test_dealer_pays_offer_to_zero_eliminated_takeover],
 		["dealer_pays_offer_to_zero_nobody_takes", _test_dealer_pays_offer_to_zero_nobody_takes],
 		["pure_tie_no_winner_no_bankroll_change", _test_pure_tie_no_winner_no_bankroll_change],
 		["mixed_challengers_dealer_halved_once", _test_mixed_challengers_dealer_halved_once],
 		["win_needs_ten_million_and_round_win", _test_win_needs_ten_million_and_round_win],
+		["custom_win_target_prize", _test_custom_win_target_prize],
 		["high_bankroll_without_round_win_no_victory", _test_high_bankroll_without_round_win_no_victory],
 		["pure_tie_at_high_bankroll_not_a_win", _test_pure_tie_at_high_bankroll_not_a_win],
 		["sole_survivor_and_eliminated_dealer_rotation", _test_sole_survivor_and_eliminated_dealer_rotation],
@@ -162,7 +163,7 @@ func _drive_bots_only(c: GameController, guard: int = 500) -> int:
 
 func _test_start_match_basics() -> void:
 	var expected_profiles: Array[String] = ["cautious", "deal", "bold", "bold"]
-	var expected_names: Array[String] = ["Marlow", "Juniper", "Sable", "Pike"]
+	var expected_names: Array[String] = ["Abdeen", "Iyad", "Malek", "Karim"]
 	for seats in [3, 4, 5]:
 		var c := GameController.new()
 		var probe := Probe.new()
@@ -274,12 +275,12 @@ func _test_takeover_priority_and_second_dealer() -> void:
 	check(c.phase == PHASE_TAKEOVER, "still waiting on seats 2 and 3")
 	expect_eq(c.pending_bot_index(), 2, "seat 2 pending next")
 	check(probe.states > before_states, "state_changed after hidden choice")
-	check(not c.status_text.contains("Marlow"), "status does not reveal seat 1's hidden choice")
+	check(not c.status_text.contains("Abdeen"), "status does not reveal seat 1's hidden choice")
 	check(not c.status_text.contains("pass"), "status does not reveal pass")
 	# Seat 2 takes (four aces) — still waiting on seat 3.
 	check(c.advance_bot_action(), "bot 2 acts")
 	check(c.phase == PHASE_TAKEOVER, "waiting on final candidate")
-	check(not c.status_text.contains("Sable"), "status does not reveal seat 2's hidden choice")
+	check(not c.status_text.contains("Iyad"), "status does not reveal seat 2's hidden choice")
 	# Seat 3 takes as well — seat 2 wins priority (closest clockwise).
 	check(c.advance_bot_action(), "bot 3 acts")
 	expect_eq(c.phase, PHASE_DEALER_CHOICE, "takeover resolves into new dealer choice")
@@ -494,6 +495,97 @@ func _test_bot_dealer_refuses_human_offer() -> void:
 	expect_eq(c.dealer_index, 3, "dealer stays")
 	expect_eq(c.players[0].bankroll, 100000, "human bankroll unchanged by folding")
 	check(c.status_text.contains("wins the round"), "status explains the dealer win")
+
+
+func _test_three_deal_requests_then_challenge_or_fold() -> void:
+	# Human offerer: 3 requests (first offer + 2 changes), then challenge or fold.
+	var c := _new_match(4, 3)
+	_set_hand(c, 3, [4, 4, 4, 4])
+	_set_hand(c, 1, [0, 1, 2, 3])
+	_set_hand(c, 2, [0, 1, 2, 3])
+	check(c.advance_bot_action(), "dealer bot doubles")
+	expect_eq(c.phase, PHASE_OFFERS, "offers phase")
+	expect_eq(c.current_offerer, 0, "human is first offerer")
+	expect_eq(c.deal_requests_remaining(0), GameController.MAX_DEAL_REQUESTS, "3 requests open at round start")
+	check(c.human_request_offer(60000), "request 1")
+	check(c.advance_bot_action(), "dealer refuses request 1")
+	expect_eq(c.phase, PHASE_CHALLENGE_DECISION, "challenge decision after refusal 1")
+	check(c.can_human_offer(), "human may change the request after refusal 1")
+	expect_eq(c.deal_requests_remaining(0), 2, "2 requests left")
+	check(c.human_request_offer(40000), "request 2 (changed price)")
+	expect_eq(int(c.pending_offer.get("amount", 0)), 40000, "changed price is pending")
+	check(c.advance_bot_action(), "dealer refuses request 2")
+	check(c.can_human_offer(), "human may change the request after refusal 2")
+	expect_eq(c.deal_requests_remaining(0), 1, "1 request left")
+	check(c.human_request_offer(20000), "request 3 (changed price)")
+	check(c.advance_bot_action(), "dealer refuses request 3")
+	expect_eq(c.phase, PHASE_CHALLENGE_DECISION, "challenge decision after refusal 3")
+	expect_eq(c.deal_requests_remaining(0), 0, "no requests left")
+	check(not c.can_human_offer(), "human cannot request a 4th time")
+	check(not c.human_request_offer(10000), "4th request is rejected")
+	check(c.can_human_challenge_or_fold(), "human must challenge or fold")
+	check(c.status_text.contains("must now challenge or fold"), "status says challenge or fold")
+	check(c.human_fold(), "human folds after the last refusal")
+	check(_drive_bots_as_dealer(c, false) >= 1, "remaining bots finish the round")
+	expect_eq(c.phase, PHASE_ROUND_END, "round ends")
+
+	# Bots obey the same 3-request limit when the human dealer refuses.
+	var bot_changes: int = 0
+	var bot_forced_decisions: int = 0
+	for seats in [3, 4, 5]:
+		for seed_value in range(1, 41):
+			var m := GameController.new()
+			m.start_match(seats, seed_value)
+			for _round in range(6):
+				var steps: int = 0
+				while m.phase != PHASE_ROUND_END and m.phase != PHASE_GAME_OVER and steps < 600:
+					steps += 1
+					match m.phase:
+						PHASE_DEALER_CHOICE:
+							if m.dealer_index == GameController.HUMAN_INDEX:
+								m.human_double()
+							else:
+								m.advance_bot_action()
+						PHASE_TAKEOVER:
+							if m.can_human_takeover():
+								m.human_decline_takeover()
+							else:
+								m.advance_bot_action()
+						PHASE_OFFERS:
+							if m.current_offerer == GameController.HUMAN_INDEX:
+								m.human_challenge()
+							else:
+								var offerer_idx: int = m.current_offerer
+								var before_count: int = m.players[offerer_idx].deal_requests
+								m.advance_bot_action()
+								if m.phase == PHASE_OFFER_RESPONSE and int(m.pending_offer.get("offerer", -1)) == offerer_idx and m.players[offerer_idx].deal_requests == before_count + 1 and before_count > 0:
+									bot_changes += 1
+						PHASE_OFFER_RESPONSE:
+							if m.dealer_index == GameController.HUMAN_INDEX:
+								m.human_respond_offer(false)
+							else:
+								m.advance_bot_action()
+						PHASE_CHALLENGE_DECISION:
+							if m.has_pending_bot_action():
+								var idx: int = m.current_offerer
+								var was_exhausted: bool = m.deal_requests_remaining(idx) == 0
+								var before: int = m.players[idx].deal_requests
+								m.advance_bot_action()
+								if m.phase == PHASE_OFFER_RESPONSE and m.players[idx].deal_requests == before + 1 and before > 0:
+									bot_changes += 1
+								if was_exhausted:
+									bot_forced_decisions += 1
+									check(m.phase != PHASE_OFFER_RESPONSE or m.pending_offer.get("offerer", -1) != idx, "bot with 3 requests cannot ask a 4th time")
+							else:
+								break
+					for i in range(m.players.size()):
+						check(m.players[i].deal_requests <= GameController.MAX_DEAL_REQUESTS, "seat %d never exceeds 3 requests per round" % i)
+				if not m.start_next_round():
+					break
+				if m.phase == PHASE_GAME_OVER:
+					break
+	check(bot_changes > 0, "bots changed refused request prices at least once (got %d)" % bot_changes)
+	check(bot_forced_decisions > 0, "bots reached 3 refused requests and then challenged or folded (got %d)" % bot_forced_decisions)
 
 
 func _test_dealer_pays_offer_to_zero_eliminated_takeover() -> void:
@@ -721,6 +813,72 @@ func _test_win_needs_ten_million_and_round_win() -> void:
 		check(not c.players[i].eliminated, "elimination cleared")
 
 
+func _test_custom_win_target_prize() -> void:
+	var fresh := GameController.new()
+	expect_eq(fresh.win_target, GameController.WIN_TARGET, "default winning prize is 10,000,000")
+	var c := _new_match(4, GameController.HUMAN_INDEX)
+	var probe := Probe.new()
+	probe.attach(c)
+	c.set_win_target(500000)
+	expect_eq(c.win_target, 500000, "win target can be changed")
+	c.set_win_target(0)
+	expect_eq(c.win_target, 1, "win target never drops below 1")
+	c.set_win_target(500000)
+	# Human dealer at 250k doubles to 500k; weak challengers fold -> match win at the custom prize.
+	c.players[0].bankroll = 250000
+	_set_hand(c, 0, [4, 4, 4, 4])
+	for i in range(1, 4):
+		_set_hand(c, i, [0, 1, 2, 3])
+	check(c.human_double(), "human doubles 250k -> 500k")
+	expect_eq(c.players[0].bankroll, 500000, "human at the custom prize 500,000")
+	var steps: int = 0
+	while c.phase != PHASE_ROUND_END and c.phase != PHASE_GAME_OVER and steps < 200:
+		if c.has_pending_bot_action():
+			c.advance_bot_action()
+		elif c.can_human_respond_offer():
+			c.human_respond_offer(false)
+		else:
+			check(false, "unexpected state in phase %s" % c.phase)
+			break
+		steps += 1
+	expect_eq(c.phase, PHASE_GAME_OVER, "round win at the custom prize ends the match")
+	expect_eq(c.match_winner, 0, "human is match winner at the custom prize")
+	expect_eq(probe.game_winners, [0], "game_ended emitted once with human")
+	check(c.status_text.contains("takes the match"), "status announces the match win")
+	expect_eq(c.start_next_round(), true, "rematch starts at game_over")
+	expect_eq(c.round_number, 1, "rematch back to round 1")
+	expect_eq(c.win_target, 500000, "rematch keeps the custom prize")
+	# A bankroll below the custom prize is not a match win.
+	var human_seed: int = 0
+	for s in range(1, 3000):
+		var probe_match := GameController.new()
+		probe_match.start_match(4, s)
+		if probe_match.dealer_index == GameController.HUMAN_INDEX:
+			human_seed = s
+			break
+	check(human_seed > 0, "found a seed where human is dealer")
+	c.set_win_target(1000000)
+	c.start_match(4, human_seed)
+	c.players[0].bankroll = 400000
+	_set_hand(c, 0, [4, 4, 4, 4])
+	for i in range(1, 4):
+		_set_hand(c, i, [0, 1, 2, 3])
+	check(c.human_double(), "human doubles 400k -> 800k")
+	steps = 0
+	while c.phase != PHASE_ROUND_END and c.phase != PHASE_GAME_OVER and steps < 200:
+		if c.has_pending_bot_action():
+			c.advance_bot_action()
+		elif c.can_human_respond_offer():
+			c.human_respond_offer(false)
+		else:
+			check(false, "unexpected state in phase %s" % c.phase)
+			break
+		steps += 1
+	expect_eq(c.phase, PHASE_ROUND_END, "800k is below the $1,000,000 prize, so no match win")
+	expect_eq(c.match_winner, -1, "no match winner below the custom prize")
+	expect_eq(c.players[0].bankroll, 800000, "human keeps the doubled 800k")
+
+
 func _test_high_bankroll_without_round_win_no_victory() -> void:
 	var c := _new_match(4, GameController.HUMAN_INDEX)
 	var probe := Probe.new()
@@ -930,6 +1088,7 @@ func _check_round_invariants(c: GameController, tag: String) -> void:
 				rank_counts[int(card)] += 1
 		if seat.hand.size() == 0:
 			check(seat.eliminated, "%s: empty hand only for eliminated seat %d" % [tag, i])
+		check(seat.deal_requests <= GameController.MAX_DEAL_REQUESTS, "%s: seat %d deal requests within the 3-request limit" % [tag, i])
 		check(seat.get("filtered_hand") == null, "%s: seat exposes no hidden-card fields" % tag)
 	for r in range(5):
 		check(rank_counts[r] <= 4, "%s: rank %d appears at most 4 times across dealt hands (got %d)" % [tag, r, rank_counts[r]])

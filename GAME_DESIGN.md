@@ -137,11 +137,13 @@ Each player's double is limited to once per round. A successor who has not doubl
 
 ### 5.4 Offers
 
-- One offer per active non-dealer per round, processed clockwise from the dealer.
-- The offer is the amount the dealer will pay that player to fold.
+- Offers are processed clockwise from the dealer. Each active non-dealer may make up to **3 requests per round**.
+- The offer (request) is the amount the dealer will pay that player to fold.
 - Acceptance pays from the dealer's account immediately; the offerer folds.
 - The dealer may reject any offer, including one they cannot afford.
-- The offerer then chooses Challenge or Fold.
+- After a refusal, the offerer may change the requested amount and ask again while requests remain. After the
+  third request is refused, the offerer must Challenge or Fold. Bots follow the same limit and lower their
+  price when they ask again.
 - The interface caps the requested amount to the dealer's current available bankroll. If more than one offer is accepted, process them clockwise and re-check available funds before each payment.
 
 ### 5.5 Challenge results

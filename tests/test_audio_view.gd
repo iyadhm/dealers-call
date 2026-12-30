@@ -315,7 +315,12 @@ func _test_view(view: ViewScript) -> void:
 
 func _test_audio(audio: AudioScript) -> void:
 	print("-- audio.gd --")
-	_check(audio.get_child_count() == 4, "audio creates a pool of 4 player children")
+	var sfx_children: int = 0
+	for child in audio.get_children():
+		if child is AudioStreamPlayer and str(child.name).begins_with("SfxPlayer"):
+			sfx_children += 1
+	_check(sfx_children == 4, "audio creates a pool of 4 player children")
+	_check(audio._ambience_player != null and audio._music_player != null, "audio creates ambience and music loop players")
 	var players: Array[AudioStreamPlayer] = audio._players
 	_check(players.size() == 4, "audio tracks 4 pool players")
 	for index in range(players.size()):

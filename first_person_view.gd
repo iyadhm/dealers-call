@@ -16,6 +16,9 @@ const LEAN_RESPONSE: float = 8.0
 const LEAN_DISTANCE: float = 0.5
 const LEAN_DROP: float = 0.10
 const LEAN_ZERO_SNAP: float = 0.0001
+## Subtle camera turn toward the bot who is acting (off with reduced motion).
+const GLANCE_RESPONSE: float = 3.2
+const GLANCE_MAX_DEG: float = 24.0
 
 var camera: Camera3D
 var look_sensitivity: float = 0.0025
@@ -33,6 +36,8 @@ var _lean: float = 0.0
 var _lean_held: bool = false
 var _cinematic: bool = false
 var _pan_tween: Tween = null
+var _glance_target: float = 0.0
+var _glance_current: float = 0.0
 
 
 func _ready() -> void:
@@ -70,12 +75,38 @@ func is_cinematic() -> bool:
 	return _cinematic
 
 
+## Turns the view gently toward a world point (the bot who is acting). The
+## offset is clamped and eased; clear_glance() returns to the look direction.
+func glance_at(world_point: Vector3, max_angle_deg: float = GLANCE_MAX_DEG) -> void:
+	if reduced_motion:
+		_glance_target = 0.0
+		return
+	var offset: Vector3 = world_point - _base_position
+	if offset.x * offset.x + offset.z * offset.z < 0.01:
+		_glance_target = 0.0
+		return
+	var yaw: float = atan2(-offset.x, -offset.z)
+	var limit: float = deg_to_rad(minf(max_angle_deg, GLANCE_MAX_DEG))
+	_glance_target = clampf(yaw, -limit, limit)
+
+
+func clear_glance() -> void:
+	_glance_target = 0.0
+
+
+func get_glance_yaw() -> float:
+	return _glance_current
+
+
 func reset_view() -> void:
 	_kill_pan_tween()
 	_cinematic = false
+	_glance_target = 0.0
+	_glance_current = 0.0
 	rotation.y = 0.0
 	if camera != null:
 		camera.rotation.x = deg_to_rad(initial_pitch_deg)
+		camera.rotation.y = 0.0
 		camera.fov = SEAT_CAMERA_FOV
 	position = _base_position
 	_lean = 0.0
@@ -88,6 +119,10 @@ func pan_camera(target_position: Vector3, target_yaw: float, target_pitch_deg: f
 	_cinematic = true
 	_lean_held = false
 	_lean = 0.0
+	_glance_target = 0.0
+	_glance_current = 0.0
+	if camera != null:
+		camera.rotation.y = 0.0
 	_kill_pan_tween()
 	if camera == null:
 		return
@@ -103,6 +138,10 @@ func pan_to_seat(duration: float, on_done: Callable = Callable()) -> void:
 	_cinematic = true
 	_lean_held = false
 	_lean = 0.0
+	_glance_target = 0.0
+	_glance_current = 0.0
+	if camera != null:
+		camera.rotation.y = 0.0
 	_kill_pan_tween()
 	if camera == null:
 		_cinematic = false
@@ -211,6 +250,14 @@ func handle_pointer_event(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if camera == null or _cinematic:
 		return
+	# Ease the speaker-turn offset on the camera child, so the player's own
+	# look yaw (on this node) stays untouched.
+	var glance_target: float = 0.0 if reduced_motion else _glance_target
+	var glance_weight: float = 1.0 - exp(-GLANCE_RESPONSE * delta)
+	_glance_current = lerpf(_glance_current, glance_target, glance_weight)
+	if absf(_glance_current) < 0.0002 and absf(glance_target) < 0.0002:
+		_glance_current = 0.0
+	camera.rotation.y = _glance_current
 	var wants_lean: bool = _looking and _lean_held and lean_enabled and not reduced_motion
 	var target: float = 1.0 if wants_lean else 0.0
 	var weight: float = 1.0 - exp(-LEAN_RESPONSE * delta)

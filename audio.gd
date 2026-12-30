@@ -7,6 +7,13 @@ extends Node
 const MIX_RATE: int = 22050
 const POOL_SIZE: int = 4
 const MAX_CLIP_SECONDS: float = 0.45
+## Looping room bed (clock tick + low hum) and a quiet music loop.
+const AMBIENCE_SECONDS: float = 4.0
+const MUSIC_SECONDS: float = 8.0
+const DEFAULT_ROOM_VOLUME: float = 0.6
+const AMBIENCE_GAIN: float = 0.55
+const MUSIC_GAIN: float = 0.5
+const LOOP_GAIN_DB: float = -8.0
 const OUTPUT_GAIN_DB: float = -6.0
 const TABLE_SIZE: int = 1024
 const TABLE_MASK: int = 1023
@@ -24,7 +31,13 @@ var _wave_tables: Array[PackedFloat32Array] = []
 var _players: Array[AudioStreamPlayer] = []
 var _next_player: int = 0
 var _volume: float = 0.8
+var _room_volume: float = DEFAULT_ROOM_VOLUME
 var _muted: bool = false
+var _ambience_player: AudioStreamPlayer = null
+var _music_player: AudioStreamPlayer = null
+var _room_bed: AudioStreamWAV = null
+var _campus_bed: AudioStreamWAV = null
+var _ambience_mode: String = "room"
 
 
 func _ready() -> void:
@@ -34,6 +47,9 @@ func _ready() -> void:
 		_build_clips()
 	if _players.is_empty():
 		_create_player_pool()
+	if _ambience_player == null:
+		_create_loop_players()
+	_update_loop_players()
 
 
 func _exit_tree() -> void:
@@ -43,6 +59,10 @@ func _exit_tree() -> void:
 		if is_instance_valid(player):
 			player.stop()
 			player.stream = null
+	for loop_player in [_ambience_player, _music_player]:
+		if loop_player != null and is_instance_valid(loop_player):
+			loop_player.stop()
+			loop_player.stream = null
 
 
 func play(cue: String, gain: float = 1.0) -> void:
@@ -59,6 +79,7 @@ func play(cue: String, gain: float = 1.0) -> void:
 
 func set_volume(linear: float) -> void:
 	_volume = clampf(linear, 0.0, 1.0)
+	_update_loop_players()
 
 
 func set_muted(muted: bool) -> void:
@@ -66,6 +87,49 @@ func set_muted(muted: bool) -> void:
 	if _muted:
 		for player in _players:
 			player.stop()
+	_update_loop_players()
+
+
+## Switches the ambience bed with the map: "room" (clock tick, lamp hum) or
+## "campus" (busy college courtyard: chatter, cups, birds, breeze).
+func set_ambience_mode(mode: String) -> void:
+	var wanted: String = "campus" if mode == "campus" else "room"
+	if wanted == _ambience_mode:
+		return
+	_ambience_mode = wanted
+	if _ambience_player == null:
+		return
+	var was_playing: bool = _ambience_player.playing
+	_ambience_player.stop()
+	_ambience_player.stream = _campus_bed if _ambience_mode == "campus" else _room_bed
+	if was_playing:
+		_ambience_player.play()
+
+
+func get_ambience_mode() -> String:
+	return _ambience_mode
+
+
+## Room bed level (ambience + music), separate from the effect volume.
+func set_room_volume(linear: float) -> void:
+	_room_volume = clampf(linear, 0.0, 1.0)
+	_update_loop_players()
+
+
+func get_room_volume() -> float:
+	return _room_volume
+
+
+func has_ambience() -> bool:
+	return _ambience_player != null and _ambience_player.stream != null
+
+
+func is_ambience_playing() -> bool:
+	return _ambience_player != null and _ambience_player.playing
+
+
+func is_music_playing() -> bool:
+	return _music_player != null and _music_player.playing
 
 
 func has_cue(cue: String) -> bool:
@@ -78,6 +142,150 @@ func _create_player_pool() -> void:
 		player.name = "SfxPlayer%d" % index
 		add_child(player)
 		_players.append(player)
+
+
+func _create_loop_players() -> void:
+	_room_bed = _build_ambience()
+	_campus_bed = _build_campus_ambience()
+	_ambience_player = AudioStreamPlayer.new()
+	_ambience_player.name = "AmbienceLoop"
+	_ambience_player.stream = _campus_bed if _ambience_mode == "campus" else _room_bed
+	add_child(_ambience_player)
+	_music_player = AudioStreamPlayer.new()
+	_music_player.name = "MusicLoop"
+	_music_player.stream = _build_music()
+	add_child(_music_player)
+
+
+func _update_loop_players() -> void:
+	var layers: Array = [
+		{"player": _ambience_player, "gain": AMBIENCE_GAIN},
+		{"player": _music_player, "gain": MUSIC_GAIN},
+	]
+	for layer in layers:
+		var player: AudioStreamPlayer = layer["player"]
+		if player == null or player.stream == null:
+			continue
+		var linear: float = _volume * _room_volume * float(layer["gain"])
+		if _muted or linear <= 0.001:
+			player.stop()
+			continue
+		player.volume_db = linear_to_db(linear) + LOOP_GAIN_DB
+		if not player.playing:
+			player.play()
+
+
+## 4-second seamless loop: low room tone, soft lamp hum and a clock's tick-tock.
+func _build_ambience() -> AudioStreamWAV:
+	var buffer: PackedFloat32Array = _new_loop_buffer(AMBIENCE_SECONDS)
+	var count: int = buffer.size()
+	# Low room tone: smoothed noise plus a warm 55/110 Hz lamp hum.
+	var state: int = 424242
+	var filtered: float = 0.0
+	for i in range(count):
+		state = (state * 1103515245 + 12345) & 0x7fffffff
+		var white: float = float(state) * 0.000000000931322575 - 1.0
+		filtered += 0.012 * (white - filtered)
+		var t: float = float(i) / float(MIX_RATE)
+		var hum: float = sin(TAU * 55.0 * t) * 0.012 + sin(TAU * 110.0 * t) * 0.005
+		buffer[i] = filtered * 1.6 + hum
+	# Clock tick-tock every half second, slightly off the loop seam.
+	var tick_count: int = int(AMBIENCE_SECONDS / 0.5)
+	for tick in range(tick_count):
+		var at: float = 0.23 + float(tick) * 0.5
+		var high: bool = tick % 2 == 0
+		_add_noise(buffer, at, 0.022, 0.085, 0.0005, 150.0, 0.8, 3100 + tick)
+		_add_tone(buffer, at, 0.05, 1250.0 if high else 940.0, 900.0 if high else 700.0, 0.05, Wave.TRIANGLE, 0.0008, 95.0)
+	return _finish_loop_buffer(buffer)
+
+
+## 6-second busy-campus loop: layered babble (noise bands wobbling like many
+## far voices), short chatter bursts, a few cup clinks, soft breeze and birds.
+func _build_campus_ambience() -> AudioStreamWAV:
+	var buffer: PackedFloat32Array = _new_loop_buffer(6.0)
+	var count: int = buffer.size()
+	# Three noise bands, each with its own slow wobble, stand in for crowds.
+	var states: Array[int] = [1701, 5503, 9907]
+	var filters: Array[float] = [0.0, 0.0, 0.0]
+	var smooth: Array[float] = [0.030, 0.140, 0.420]
+	for i in range(count):
+		var t: float = float(i) / float(MIX_RATE)
+		var wobble_low: float = 0.55 + 0.45 * sin(TAU * 0.83 * t) * sin(TAU * 0.31 * t + 0.7)
+		var wobble_mid: float = 0.50 + 0.50 * sin(TAU * 1.20 * t + 1.3) * sin(TAU * 0.47 * t)
+		var wobble_hi: float = 0.40 + 0.60 * sin(TAU * 1.90 * t + 2.1) * sin(TAU * 0.61 * t + 0.4)
+		var levels: Array[float] = [0.075 * wobble_low, 0.052 * wobble_mid, 0.020 * wobble_hi]
+		var out: float = 0.0
+		for b in range(3):
+			states[b] = (states[b] * 1103515245 + 12345) & 0x7fffffff
+			var white: float = float(states[b]) * 0.000000000931322575 - 1.0
+			filters[b] += smooth[b] * (white - filters[b])
+			out += filters[b] * levels[b]
+		buffer[i] = out
+	# Short chatter bursts: vowel-like tone blips at irregular times (far voices).
+	var voice_seed: int = 3301
+	for v in range(14):
+		voice_seed = (voice_seed * 1103515245 + 12345) & 0x7fffffff
+		var at: float = 0.25 + float(v) * 0.41 + float((voice_seed >> 12) % 150) / 1000.0
+		if at > 5.5:
+			continue
+		var base_freq: float = 150.0 + float((voice_seed >> 5) % 130)
+		var syllables: int = 2 + (voice_seed >> 3) % 3
+		var wobble: float = 0.85 + float(v % 4) * 0.09
+		for s in range(syllables):
+			var s_at: float = at + float(s) * 0.14
+			if s_at > 5.7:
+				break
+			_add_tone(buffer, s_at, 0.11, base_freq * wobble * (1.0 + 0.05 * float(s % 2)), base_freq * wobble * 0.92, 0.020, Wave.TRIANGLE, 0.03, 5.5)
+			_add_tone(buffer, s_at, 0.10, base_freq * wobble * 2.02, base_freq * wobble * 1.9, 0.008, Wave.SINE, 0.03, 6.5)
+	# Cup clinks and spoon taps from the cafe tables.
+	var clink_times: Array[float] = [0.62, 1.94, 2.87, 4.10, 5.03]
+	for c in range(clink_times.size()):
+		var f: float = 1750.0 + float(c % 3) * 240.0
+		_add_tone(buffer, clink_times[c], 0.20, f, f, 0.016, Wave.BELL, 0.002, 16.0)
+		_add_tone(buffer, clink_times[c] + 0.012, 0.12, f * 1.52, f * 1.52, 0.008, Wave.SINE, 0.002, 22.0)
+	# Birds calling now and then.
+	for chirp in [[0.95, 2600.0, 3300.0], [1.06, 2800.0, 3500.0], [3.42, 2400.0, 3050.0], [4.72, 2900.0, 2350.0]]:
+		_add_tone(buffer, float(chirp[0]), 0.09, float(chirp[1]), float(chirp[2]), 0.018, Wave.SINE, 0.012, 14.0)
+	return _finish_loop_buffer(buffer)
+
+
+## 8-second gentle music loop: four soft chords and a sparse bell line.
+func _build_music() -> AudioStreamWAV:
+	var buffer: PackedFloat32Array = _new_loop_buffer(MUSIC_SECONDS)
+	# Each chord: [pad notes, bell arpeggio notes].
+	var chords: Array = [
+		[[110.0, 164.81, 261.63, 329.63], [440.0, 523.25, 659.25]],
+		[[87.31, 130.81, 220.0, 261.63], [349.23, 440.0, 523.25]],
+		[[130.81, 196.0, 329.63, 392.0], [523.25, 659.25, 783.99]],
+		[[98.0, 146.83, 246.94, 293.66], [392.0, 493.88, 587.33]],
+	]
+	var chord_seconds: float = MUSIC_SECONDS / float(chords.size())
+	for chord_index in range(chords.size()):
+		var start: float = float(chord_index) * chord_seconds
+		var pad: Array = chords[chord_index][0]
+		for note in pad:
+			var freq: float = float(note)
+			_add_tone(buffer, start, chord_seconds - 0.06, freq, freq, 0.026, Wave.SINE, 0.32, 0.55)
+			_add_tone(buffer, start, chord_seconds - 0.06, freq * 1.003, freq * 1.003, 0.012, Wave.TRIANGLE, 0.4, 0.55)
+		var bells: Array = chords[chord_index][1]
+		for bell_index in range(bells.size()):
+			var bell_freq: float = float(bells[bell_index])
+			_add_tone(buffer, start + 0.22 + float(bell_index) * 0.6, 0.9, bell_freq, bell_freq, 0.02, Wave.BELL, 0.01, 3.4)
+	return _finish_loop_buffer(buffer)
+
+
+func _new_loop_buffer(seconds: float) -> PackedFloat32Array:
+	var buffer: PackedFloat32Array = PackedFloat32Array()
+	buffer.resize(maxi(1, int(seconds * float(MIX_RATE))))
+	return buffer
+
+
+func _finish_loop_buffer(buffer: PackedFloat32Array) -> AudioStreamWAV:
+	var stream: AudioStreamWAV = _finish_buffer(buffer)
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = buffer.size()
+	return stream
 
 
 func _build_wave_tables() -> void:

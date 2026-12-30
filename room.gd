@@ -1,7 +1,7 @@
 extends Node3D
 ## Low-poly pixel observatory card room. Builds the octagonal observatory shell,
-## the card table, the seats, four distinct low-poly characters (Marlow,
-## Juniper, Sable, Pike), Kenney Furniture Kit set dressing (CC0) and warm
+## the card table, the seats, eight casual low-poly characters (Abdeen, Iyad,
+## Malek, Karim, Nour, Farida, Ziad, Youssef), Kenney Furniture Kit set dressing (CC0) and warm
 ## practical lighting. Game logic belongs in the match controller.
 
 const SEAT_RADIUS := 3.95
@@ -40,6 +40,20 @@ const FURNITURE_TINTS: Dictionary = {
 	"white": Color("d8ccb4"),
 }
 
+## Which character sits in each bot seat by default (keys match the character
+## ids in GameController.BOT_ROSTER). set_bot_characters() swaps them per match.
+const DEFAULT_CHARACTER_BY_SEAT: Array[String] = ["", "abdeen", "iyad", "malek", "karim"]
+const CHARACTER_CHAIR_SCALE: Dictionary = {
+	"abdeen": 2.0,
+	"iyad": 1.86,
+	"malek": 2.02,
+	"karim": 2.0,
+	"nour": 1.92,
+	"farida": 1.9,
+	"ziad": 2.04,
+	"youssef": 2.0,
+}
+
 var seat_markers: Array[Marker3D] = []
 var card_areas: Array[Marker3D] = []
 var bot_figures: Array[Node3D] = []
@@ -50,6 +64,9 @@ var _acting_index: int = -1
 var _showdown_mode: bool = false
 var _idle_time: float = 0.0
 var _chip_stacks: Array[Node3D] = []
+var _preview_character: Node3D = null
+var _bot_chair_holders: Array[Node3D] = []
+var _bot_character_ids: Dictionary = {}
 var _furniture_materials: Dictionary = {}
 var _glb_cache: Dictionary = {}
 var _lamp_lights: Array[Dictionary] = []
@@ -84,6 +101,27 @@ func set_player_count(count: int) -> void:
 			var chip_angle := angle - 0.46 if index == 0 else angle + 0.24
 			var chip_radius := CARD_RADIUS + (0.24 if index == 0 else 0.14)
 			_chip_stacks[index].position = Vector3(cos(chip_angle) * chip_radius, 1.276, sin(chip_angle) * chip_radius)
+
+
+## Shows a character model in the room for the main menu picker (turns to face
+## the player's seat camera). Pass an empty id to remove it.
+func show_preview_character(character_id: String, at: Vector3 = Vector3(2.35, 0.0, 2.2), yaw_deg: float = 180.0) -> void:
+	clear_preview_character()
+	if character_id == "":
+		return
+	var node := Node3D.new()
+	node.name = "PreviewCharacter"
+	add_child(node)
+	_build_character_by_id(node, character_id)
+	node.position = at
+	node.rotation.y = deg_to_rad(yaw_deg)
+	_preview_character = node
+
+
+func clear_preview_character() -> void:
+	if _preview_character != null and is_instance_valid(_preview_character):
+		_preview_character.queue_free()
+	_preview_character = null
 
 
 func get_seat_marker(index: int) -> Marker3D:
@@ -620,6 +658,29 @@ func _add_player_chair(seat: Marker3D) -> void:
 	_tint_model_materials(chair)
 
 
+## Gives each bot seat a character id. Seats whose character changed are
+## rebuilt; the chair size follows the character. Extra ids beyond four are
+## ignored (a table has at most four bots).
+func set_bot_characters(ids: Array) -> void:
+	for index in range(1, 5):
+		var wanted: String = str(ids[index - 1]) if index - 1 < ids.size() and str(ids[index - 1]) != "" else DEFAULT_CHARACTER_BY_SEAT[index]
+		if str(_bot_character_ids.get(index, "")) == wanted:
+			continue
+		_bot_character_ids[index] = wanted
+		if index >= bot_figures.size():
+			continue
+		var bot: Node3D = bot_figures[index]
+		for child in bot.get_children():
+			bot.remove_child(child)
+			child.queue_free()
+		bot.position = Vector3.ZERO
+		bot.rotation.x = 0.0
+		bot.scale = Vector3.ONE
+		_build_character_by_id(bot, wanted)
+		if index < _bot_chair_holders.size() and _bot_chair_holders[index] != null:
+			_bot_chair_holders[index].scale = Vector3.ONE * float(CHARACTER_CHAIR_SCALE.get(wanted, FURNITURE_SCALE))
+
+
 func _add_bot_chair(seat: Marker3D, seat_index: int) -> void:
 	var options := ["chairCushion", "chairRounded", "chair", "stoolBarSquare", "chairCushion"]
 	var file: String = options[clampi(seat_index, 0, options.size() - 1)]
@@ -631,150 +692,399 @@ func _add_bot_chair(seat: Marker3D, seat_index: int) -> void:
 	var holder := Node3D.new()
 	holder.name = "BotChair_%d" % seat_index
 	holder.rotation.y = PI
-	# Taller/larger seats for Pike, compact for Juniper.
-	var seat_scale: float = FURNITURE_SCALE
-	match seat_index:
-		2:
-			seat_scale = 1.85
-		4:
-			seat_scale = 2.15
-	holder.scale = Vector3.ONE * seat_scale
+	var chair_id: String = str(_bot_character_ids.get(seat_index, DEFAULT_CHARACTER_BY_SEAT[clampi(seat_index, 0, 4)]))
+	holder.scale = Vector3.ONE * float(CHARACTER_CHAIR_SCALE.get(chair_id, FURNITURE_SCALE))
 	seat.add_child(holder)
 	holder.add_child(chair)
 	var bounds: AABB = _model_aabb(chair)
 	chair.position -= Vector3(bounds.get_center().x, bounds.position.y, bounds.get_center().z)
 	_tint_model_materials(chair)
+	while _bot_chair_holders.size() <= seat_index:
+		_bot_chair_holders.append(null)
+	_bot_chair_holders[seat_index] = holder
 
 
 func _build_character(parent: Node3D, seat_index: int) -> void:
-	match seat_index:
-		1:
-			_build_marlow(parent)
-		2:
-			_build_juniper(parent)
-		3:
-			_build_sable(parent)
-		4:
-			_build_pike(parent)
+	var id: String = str(_bot_character_ids.get(seat_index, DEFAULT_CHARACTER_BY_SEAT[clampi(seat_index, 0, 4)]))
+	_build_character_by_id(parent, id)
+
+
+func _build_character_by_id(parent: Node3D, character_id: String) -> void:
+	match character_id:
+		"iyad":
+			_build_iyad(parent)
+		"malek":
+			_build_malek(parent)
+		"karim":
+			_build_karim(parent)
+		"nour":
+			_build_nour(parent)
+		"farida":
+			_build_farida(parent)
+		"ziad":
+			_build_ziad(parent)
+		"youssef":
+			_build_youssef(parent)
 		_:
-			_build_marlow(parent)
+			_build_abdeen(parent)
 
 
-## Marlow: tall and lean, rust waistcoat, shirt sleeves, grey moustache, flat cap.
-func _build_marlow(p: Node3D) -> void:
-	var skin := Color("d8b08c")
+## Abdeen: jacket over a hoodie with the hood up, long dark hair brushed
+## forward over the forehead, light goatee.
+func _build_abdeen(p: Node3D) -> void:
+	var skin := Color("c79a76")
+	var skin_dark := Color("ab7f5e")
+	var jacket := Color("4a4f5c")
+	var jacket_dark := Color("3a3e48")
+	var hoodie := Color("2f3a4a")
+	var hood := Color("3b4859")
+	var hood_dark := Color("2c3646")
+	var hair := Color("241b17")
+	var goatee := Color("5a4234")
+	var jeans := Color("2c3440")
+	var shirt := Color("d9d2c0")
+	for side in [-1.0, 1.0]:
+		_add_box(p, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(p, "UpperArm", Vector3(0.21, 0.50, 0.25), Vector3(0.45 * side, 1.44, 0.0), jacket, Vector3(0.0, 0.0, 7.0 * side))
+		_add_box_r(p, "Forearm", Vector3(0.20, 0.42, 0.23), Vector3(0.46 * side, 1.00, -0.11), jacket_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(p, "Cuff", Vector3(0.22, 0.06, 0.25), Vector3(0.46 * side, 0.86, -0.25), hoodie)
+		_add_box(p, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.46 * side, 0.79, -0.31), skin)
+		_add_box(p, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.225 * side, 2.0, 0.0), skin_dark)
+		_add_box(p, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.09 * side, 2.04, -0.20), Color("1b1a1c"))
+		_add_box(p, "Brow", Vector3(0.11, 0.03, 0.03), Vector3(0.09 * side, 2.105, -0.205), hair)
+		_add_box(p, "HoodSide", Vector3(0.10, 0.52, 0.54), Vector3(0.25 * side, 2.02, 0.03), hood)
+		_add_box(p, "HoodRim", Vector3(0.08, 0.46, 0.10), Vector3(0.19 * side, 2.0, -0.245), hood_dark)
+		_add_box_r(p, "FringeSide", Vector3(0.12, 0.20, 0.07), Vector3(0.13 * side, 2.13, -0.235), hair, Vector3(0.0, 0.0, -10.0 * side))
+		_add_box(p, "SideHair", Vector3(0.07, 0.26, 0.22), Vector3(0.205 * side, 1.92, -0.07), hair)
+		_add_box(p, "CollarSide", Vector3(0.12, 0.16, 0.09), Vector3(0.20 * side, 1.66, -0.15), hoodie)
+		_add_box(p, "Lapel", Vector3(0.10, 0.40, 0.04), Vector3(0.19 * side, 1.45, -0.195), jacket_dark)
+		_add_box(p, "Drawstring", Vector3(0.025, 0.22, 0.03), Vector3(0.05 * side, 1.50, -0.215), shirt)
+	_add_box(p, "Torso", Vector3(0.62, 0.88, 0.38), Vector3(0.0, 1.30, 0.02), hoodie)
+	_add_box(p, "JacketBack", Vector3(0.74, 0.90, 0.18), Vector3(0.0, 1.30, 0.14), jacket)
+	_add_box(p, "JacketFrontL", Vector3(0.18, 0.88, 0.06), Vector3(-0.26, 1.30, -0.18), jacket)
+	_add_box(p, "JacketFrontR", Vector3(0.18, 0.88, 0.06), Vector3(0.26, 1.30, -0.18), jacket)
+	_add_box(p, "Pocket", Vector3(0.34, 0.16, 0.05), Vector3(0.0, 1.06, -0.19), hood_dark)
+	_add_box(p, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.80, 0.0), skin_dark)
+	_add_box(p, "Head", Vector3(0.38, 0.40, 0.36), Vector3(0.0, 2.02, 0.0), skin)
+	_add_box(p, "HoodTop", Vector3(0.60, 0.18, 0.58), Vector3(0.0, 2.29, 0.04), hood)
+	_add_box(p, "HoodBack", Vector3(0.56, 0.50, 0.14), Vector3(0.0, 2.02, 0.26), hood)
+	_add_box(p, "HoodPeak", Vector3(0.30, 0.16, 0.30), Vector3(0.0, 2.34, 0.20), hood_dark)
+	_add_box(p, "HoodRimTop", Vector3(0.42, 0.09, 0.11), Vector3(0.0, 2.255, -0.245), hood_dark)
+	_add_box(p, "HairLine", Vector3(0.34, 0.07, 0.06), Vector3(0.0, 2.245, -0.205), hair)
+	_add_box(p, "FringeMid", Vector3(0.20, 0.17, 0.07), Vector3(0.0, 2.16, -0.235), hair)
+	_add_box(p, "Nose", Vector3(0.07, 0.12, 0.10), Vector3(0.0, 1.99, -0.215), skin_dark)
+	_add_box(p, "Mouth", Vector3(0.11, 0.03, 0.03), Vector3(0.0, 1.905, -0.20), Color("7c4a3a"))
+	_add_box(p, "Moustache", Vector3(0.18, 0.04, 0.04), Vector3(0.0, 1.94, -0.205), goatee)
+	_add_box(p, "Goatee", Vector3(0.11, 0.11, 0.05), Vector3(0.0, 1.855, -0.195), goatee)
+	_add_box(p, "GoateeTip", Vector3(0.06, 0.05, 0.04), Vector3(0.0, 1.79, -0.19), goatee)
+
+
+## Iyad: shorter, tanned, curly-wavy hair, open shirt over a white tee.
+func _build_iyad(p: Node3D) -> void:
+	var body := Node3D.new()
+	body.name = "Body"
+	body.scale = Vector3(0.9, 0.92, 0.9)
+	p.add_child(body)
+	var skin := Color("d2a987")
 	var skin_dark := Color("b98f6d")
-	var vest := Color("a8503a")
-	var vest_dark := Color("8a3f2c")
-	var shirt := Color("e6dabf")
-	var trousers := Color("3b2e28")
+	var curls := Color("4a3324")
+	var curls_hi := Color("5c4130")
+	var shirt := Color("b9c9a8")
+	var shirt_dark := Color("9fb08e")
+	var tee := Color("f0e8d6")
+	var jeans := Color("3a4a63")
 	for side in [-1.0, 1.0]:
-		_add_box(p, "Thigh", Vector3(0.22, 0.20, 0.58), Vector3(0.17 * side, 0.62, -0.10), trousers)
-		_add_box_r(p, "UpperArm", Vector3(0.18, 0.50, 0.22), Vector3(0.41 * side, 1.42, 0.0), vest, Vector3(0.0, 0.0, 8.0 * side))
-		_add_box_r(p, "Forearm", Vector3(0.17, 0.44, 0.20), Vector3(0.42 * side, 0.98, -0.11), shirt, Vector3(32.0, 0.0, 0.0))
-		_add_box(p, "Hand", Vector3(0.15, 0.14, 0.16), Vector3(0.42 * side, 0.80, -0.28), skin)
-		_add_box(p, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.225 * side, 2.04, 0.02), skin_dark)
-		_add_box(p, "Eye", Vector3(0.055, 0.075, 0.03), Vector3(0.10 * side, 2.09, -0.19), Color("1b1a1c"))
-		_add_box(p, "Brow", Vector3(0.11, 0.03, 0.03), Vector3(0.10 * side, 2.16, -0.195), Color("8a7d70"))
-		_add_box_r(p, "Collar", Vector3(0.10, 0.12, 0.06), Vector3(0.09 * side, 1.68, -0.17), shirt, Vector3(0.0, 0.0, 20.0 * side))
-		_add_box_r(p, "MoustacheEnd", Vector3(0.05, 0.10, 0.05), Vector3(0.15 * side, 1.91, -0.19), Color("6f5f54"), Vector3(0.0, 0.0, -12.0 * side))
-	_add_box(p, "Torso", Vector3(0.62, 0.88, 0.36), Vector3(0.0, 1.30, 0.02), vest)
-	_add_box(p, "ShirtFront", Vector3(0.20, 0.44, 0.04), Vector3(0.0, 1.44, -0.17), shirt)
-	_add_box(p, "ButtonA", Vector3(0.05, 0.05, 0.03), Vector3(0.0, 1.24, -0.19), Color("e0b25c"))
-	_add_box(p, "ButtonB", Vector3(0.05, 0.05, 0.03), Vector3(0.0, 1.08, -0.19), Color("e0b25c"))
+		_add_box(body, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(body, "UpperArm", Vector3(0.20, 0.46, 0.24), Vector3(0.42 * side, 1.42, 0.0), shirt, Vector3(0.0, 0.0, 8.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.19, 0.42, 0.22), Vector3(0.43 * side, 0.99, -0.11), skin, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "SleeveCuff", Vector3(0.21, 0.10, 0.25), Vector3(0.42 * side, 1.21, -0.03), shirt_dark)
+		_add_box(body, "Hand", Vector3(0.15, 0.14, 0.16), Vector3(0.43 * side, 0.79, -0.31), skin_dark)
+		_add_box(body, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.215 * side, 2.02, 0.0), skin_dark)
+		_add_box(body, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.09 * side, 2.07, -0.20), Color("1b1a1c"))
+		_add_box(body, "Brow", Vector3(0.11, 0.03, 0.03), Vector3(0.09 * side, 2.135, -0.205), curls)
+		_add_box(body, "CurlSide", Vector3(0.12, 0.16, 0.20), Vector3(0.215 * side, 2.20, 0.0), curls)
+		_add_box(body, "CurlSideBack", Vector3(0.11, 0.12, 0.16), Vector3(0.20 * side, 2.10, 0.12), curls_hi)
+		_add_box(body, "CurlTopFront", Vector3(0.14, 0.11, 0.14), Vector3(0.11 * side, 2.30, -0.13), curls_hi)
+		_add_box(body, "CollarSide", Vector3(0.16, 0.10, 0.06), Vector3(0.15 * side, 1.66, -0.17), shirt_dark)
+	_add_box(body, "Torso", Vector3(0.56, 0.84, 0.34), Vector3(0.0, 1.28, 0.02), tee)
+	_add_box(body, "ShirtFrontL", Vector3(0.19, 0.86, 0.06), Vector3(-0.205, 1.28, -0.165), shirt)
+	_add_box(body, "ShirtFrontR", Vector3(0.19, 0.86, 0.06), Vector3(0.205, 1.28, -0.165), shirt)
+	_add_box(body, "ShirtBack", Vector3(0.58, 0.86, 0.08), Vector3(0.0, 1.28, 0.19), shirt)
+	_add_box(body, "ShirtHem", Vector3(0.58, 0.10, 0.40), Vector3(0.0, 0.88, 0.02), shirt_dark)
+	_add_box(body, "Pocket", Vector3(0.10, 0.10, 0.03), Vector3(0.19, 1.40, -0.20), shirt_dark)
+	_add_box(body, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.78, 0.0), skin)
+	_add_box(body, "Head", Vector3(0.38, 0.38, 0.36), Vector3(0.0, 2.05, 0.0), skin)
+	_add_box(body, "Jaw", Vector3(0.31, 0.14, 0.32), Vector3(0.0, 1.88, -0.02), skin)
+	_add_box(body, "Chin", Vector3(0.18, 0.08, 0.12), Vector3(0.0, 1.82, -0.13), skin)
+	_add_box(body, "CheekL", Vector3(0.05, 0.10, 0.18), Vector3(-0.175, 1.98, -0.06), skin)
+	_add_box(body, "CheekR", Vector3(0.05, 0.10, 0.18), Vector3(0.175, 1.98, -0.06), skin)
+	_add_box(body, "Nose", Vector3(0.065, 0.12, 0.10), Vector3(0.0, 2.01, -0.215), skin_dark)
+	_add_box(body, "Smile", Vector3(0.13, 0.03, 0.03), Vector3(0.0, 1.935, -0.195), Color("7c4a3a"))
+	_add_box(body, "HairTop", Vector3(0.46, 0.14, 0.44), Vector3(0.0, 2.31, 0.03), curls)
+	_add_box(body, "CurlA", Vector3(0.16, 0.14, 0.16), Vector3(-0.14, 2.36, -0.06), curls_hi)
+	_add_box(body, "CurlB", Vector3(0.15, 0.13, 0.15), Vector3(0.02, 2.38, -0.10), curls)
+	_add_box(body, "CurlC", Vector3(0.14, 0.13, 0.15), Vector3(0.15, 2.35, -0.02), curls_hi)
+	_add_box(body, "CurlD", Vector3(0.14, 0.12, 0.14), Vector3(-0.02, 2.36, 0.14), curls)
+	_add_box(body, "CurlE", Vector3(0.13, 0.12, 0.14), Vector3(-0.17, 2.31, 0.12), curls_hi)
+	_add_box(body, "Fringe", Vector3(0.30, 0.07, 0.06), Vector3(0.0, 2.235, -0.17), curls)
+
+
+## Malek: dark skin, blue hoodie with the hood down, short black hair,
+## long face, black jeans.
+func _build_malek(p: Node3D) -> void:
+	var body := Node3D.new()
+	body.name = "Body"
+	body.scale = Vector3(1.0, 1.02, 1.0)
+	p.add_child(body)
+	var skin := Color("6f4a33")
+	var skin_dark := Color("593a27")
+	var hoodie := Color("2f5fc4")
+	var hoodie_dark := Color("244da4")
+	var hoodie_hi := Color("3f72d8")
+	var hair := Color("1c1614")
+	var jeans := Color("1e2026")
+	var string_col := Color("e8e2d2")
+	for side in [-1.0, 1.0]:
+		_add_box(body, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(body, "UpperArm", Vector3(0.21, 0.50, 0.26), Vector3(0.44 * side, 1.44, 0.0), hoodie, Vector3(0.0, 0.0, 7.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.20, 0.42, 0.24), Vector3(0.45 * side, 1.00, -0.11), hoodie_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "Cuff", Vector3(0.22, 0.07, 0.26), Vector3(0.45 * side, 0.86, -0.25), hoodie_hi)
+		_add_box(body, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.45 * side, 0.79, -0.31), skin_dark)
+		_add_box(body, "Ear", Vector3(0.05, 0.11, 0.10), Vector3(0.20 * side, 2.04, 0.0), skin_dark)
+		_add_box(body, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.085 * side, 2.09, -0.19), Color("1b1a1c"))
+		_add_box(body, "Brow", Vector3(0.10, 0.03, 0.03), Vector3(0.085 * side, 2.155, -0.195), hair)
+		_add_box(body, "SideHair", Vector3(0.06, 0.16, 0.28), Vector3(0.20 * side, 2.16, 0.05), hair)
+		_add_box(body, "HoodFold", Vector3(0.24, 0.14, 0.16), Vector3(0.20 * side, 1.76, 0.17), hoodie_hi)
+		_add_box(body, "Drawstring", Vector3(0.03, 0.24, 0.03), Vector3(0.06 * side, 1.52, -0.20), string_col)
+	_add_box(body, "Torso", Vector3(0.64, 0.90, 0.38), Vector3(0.0, 1.30, 0.02), hoodie)
+	_add_box(body, "Kangaroo", Vector3(0.40, 0.20, 0.05), Vector3(0.0, 1.10, -0.185), hoodie_dark)
+	_add_box(body, "PocketTrim", Vector3(0.42, 0.04, 0.06), Vector3(0.0, 1.21, -0.188), hoodie_hi)
+	_add_box(body, "HoodBack", Vector3(0.52, 0.20, 0.20), Vector3(0.0, 1.74, 0.20), hoodie_hi)
+	_add_box(body, "HoodBackLow", Vector3(0.42, 0.10, 0.10), Vector3(0.0, 1.66, 0.26), hoodie)
+	_add_box(body, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.80, 0.0), skin)
+	_add_box(body, "Head", Vector3(0.36, 0.40, 0.36), Vector3(0.0, 2.05, 0.0), skin)
+	_add_box(body, "Jaw", Vector3(0.31, 0.16, 0.32), Vector3(0.0, 1.87, -0.01), skin)
+	_add_box(body, "Chin", Vector3(0.18, 0.08, 0.10), Vector3(0.0, 1.80, -0.15), skin)
+	_add_box(body, "Nose", Vector3(0.07, 0.14, 0.11), Vector3(0.0, 2.01, -0.215), skin_dark)
+	_add_box(body, "Mouth", Vector3(0.12, 0.03, 0.03), Vector3(0.0, 1.92, -0.18), Color("6a3f33"))
+	_add_box(body, "HairTop", Vector3(0.40, 0.12, 0.40), Vector3(0.0, 2.28, 0.02), hair)
+	_add_box(body, "HairFront", Vector3(0.36, 0.05, 0.06), Vector3(0.0, 2.215, -0.175), hair)
+	_add_box(body, "HairBack", Vector3(0.38, 0.18, 0.08), Vector3(0.0, 2.17, 0.17), hair)
+
+
+## Karim: dark skin, blue crewneck pullover, short straight hair with a clean
+## fade, black pants.
+func _build_karim(p: Node3D) -> void:
+	var skin := Color("5e3d2b")
+	var skin_dark := Color("4b2f20")
+	var pullover := Color("2b6fd6")
+	var pullover_dark := Color("2258b0")
+	var pullover_hi := Color("3b82e6")
+	var hair := Color("1a1512")
+	var pants := Color("17181c")
+	var tee := Color("e8e2d2")
+	for side in [-1.0, 1.0]:
+		_add_box(p, "Thigh", Vector3(0.21, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), pants)
+		_add_box_r(p, "UpperArm", Vector3(0.20, 0.50, 0.24), Vector3(0.43 * side, 1.44, 0.0), pullover, Vector3(0.0, 0.0, 7.0 * side))
+		_add_box_r(p, "Forearm", Vector3(0.19, 0.42, 0.22), Vector3(0.44 * side, 1.00, -0.11), pullover_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(p, "Cuff", Vector3(0.21, 0.07, 0.24), Vector3(0.44 * side, 0.86, -0.25), pullover_hi)
+		_add_box(p, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.44 * side, 0.79, -0.31), skin_dark)
+		_add_box(p, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.20 * side, 2.05, 0.0), skin_dark)
+		_add_box(p, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.09 * side, 2.08, -0.195), Color("1b1a1c"))
+		_add_box(p, "Brow", Vector3(0.11, 0.04, 0.03), Vector3(0.09 * side, 2.145, -0.20), hair)
+		_add_box(p, "Fade", Vector3(0.045, 0.14, 0.26), Vector3(0.195 * side, 2.13, 0.05), hair)
+		_add_box(p, "TopSide", Vector3(0.06, 0.09, 0.24), Vector3(0.17 * side, 2.23, 0.03), hair)
+	_add_box(p, "Torso", Vector3(0.64, 0.88, 0.38), Vector3(0.0, 1.30, 0.02), pullover)
+	_add_box(p, "CollarBand", Vector3(0.28, 0.07, 0.30), Vector3(0.0, 1.745, 0.0), pullover_dark)
+	_add_box(p, "TeeCollar", Vector3(0.14, 0.05, 0.06), Vector3(0.0, 1.765, -0.15), tee)
+	_add_box(p, "Hem", Vector3(0.66, 0.08, 0.40), Vector3(0.0, 0.88, 0.02), pullover_dark)
+	_add_box(p, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.82, 0.0), skin)
+	_add_box(p, "Head", Vector3(0.38, 0.42, 0.38), Vector3(0.0, 2.06, 0.0), skin)
+	_add_box(p, "Nose", Vector3(0.07, 0.12, 0.11), Vector3(0.0, 2.02, -0.22), skin_dark)
+	_add_box(p, "Mouth", Vector3(0.11, 0.03, 0.03), Vector3(0.0, 1.93, -0.19), Color("6a3f33"))
+	_add_box(p, "HairTop", Vector3(0.36, 0.10, 0.34), Vector3(0.0, 2.30, 0.02), hair)
+	_add_box(p, "HairFront", Vector3(0.34, 0.07, 0.06), Vector3(0.0, 2.245, -0.165), hair)
+	_add_box(p, "HairBack", Vector3(0.36, 0.18, 0.08), Vector3(0.0, 2.16, 0.17), hair)
+
+
+## Nour: dark skin, curly puff with a bun, gold hoops, mustard cardigan over
+## a white top, jeans.
+func _build_nour(p: Node3D) -> void:
+	var body := Node3D.new()
+	body.name = "Body"
+	body.scale = Vector3(0.94, 0.96, 0.94)
+	p.add_child(body)
+	var skin := Color("6a4632")
+	var skin_dark := Color("553726")
+	var hair := Color("1f1815")
+	var hair_hi := Color("2c221d")
+	var cardigan := Color("d9a441")
+	var cardigan_dark := Color("bd8a30")
+	var top := Color("f0e8d6")
+	var jeans := Color("3a4a63")
+	var gold := Color("e8be5c")
+	for side in [-1.0, 1.0]:
+		_add_box(body, "Thigh", Vector3(0.23, 0.22, 0.56), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(body, "UpperArm", Vector3(0.21, 0.48, 0.25), Vector3(0.44 * side, 1.42, 0.0), cardigan, Vector3(0.0, 0.0, 8.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.20, 0.40, 0.24), Vector3(0.45 * side, 0.99, -0.10), cardigan_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "Hand", Vector3(0.15, 0.14, 0.16), Vector3(0.45 * side, 0.80, -0.29), skin)
+		_add_box(body, "Hoop", Vector3(0.035, 0.12, 0.05), Vector3(0.225 * side, 1.84, -0.02), gold)
+		_add_box(body, "Ear", Vector3(0.05, 0.09, 0.09), Vector3(0.215 * side, 1.94, 0.0), skin_dark)
+		_add_box(body, "Eye", Vector3(0.06, 0.065, 0.03), Vector3(0.09 * side, 1.97, -0.20), Color("1b1a1c"))
+		_add_box(body, "Brow", Vector3(0.10, 0.03, 0.03), Vector3(0.09 * side, 2.04, -0.205), hair)
+		_add_box(body, "Cheek", Vector3(0.055, 0.04, 0.02), Vector3(0.15 * side, 1.90, -0.195), Color("8a4a3e"))
+		_add_box(body, "PuffSide", Vector3(0.14, 0.26, 0.30), Vector3(0.22 * side, 2.16, 0.04), hair)
+		_add_box(body, "CardiganCollar", Vector3(0.16, 0.30, 0.05), Vector3(0.16 * side, 1.56, -0.185), cardigan_dark)
+		_add_box(body, "Button", Vector3(0.035, 0.035, 0.03), Vector3(0.165 * side, 1.34 - 0.22 * (side + 1.0), -0.19), gold)
+	_add_box(body, "Torso", Vector3(0.60, 0.82, 0.36), Vector3(0.0, 1.26, 0.02), top)
+	_add_box(body, "CardiganL", Vector3(0.17, 0.86, 0.38), Vector3(-0.26, 1.26, 0.02), cardigan)
+	_add_box(body, "CardiganR", Vector3(0.17, 0.86, 0.38), Vector3(0.26, 1.26, 0.02), cardigan)
+	_add_box(body, "CardiganBack", Vector3(0.66, 0.86, 0.10), Vector3(0.0, 1.26, 0.17), cardigan)
+	_add_box(body, "CardiganHem", Vector3(0.68, 0.08, 0.40), Vector3(0.0, 0.86, 0.02), cardigan_dark)
+	_add_box(body, "Neck", Vector3(0.15, 0.12, 0.15), Vector3(0.0, 1.72, 0.0), skin)
+	_add_box(body, "Head", Vector3(0.42, 0.40, 0.38), Vector3(0.0, 1.92, 0.0), skin)
+	_add_box(body, "Nose", Vector3(0.07, 0.10, 0.10), Vector3(0.0, 1.90, -0.21), skin_dark)
+	_add_box(body, "Smile", Vector3(0.13, 0.035, 0.03), Vector3(0.0, 1.83, -0.20), Color("8a4040"))
+	_add_box(body, "HairTop", Vector3(0.46, 0.16, 0.42), Vector3(0.0, 2.14, 0.02), hair)
+	_add_box(body, "HairFront", Vector3(0.36, 0.08, 0.08), Vector3(0.0, 2.20, -0.17), hair_hi)
+	_add_box(body, "HairBack", Vector3(0.48, 0.28, 0.16), Vector3(0.0, 2.02, 0.17), hair)
+	_add_box(body, "PuffCore", Vector3(0.36, 0.34, 0.34), Vector3(0.0, 2.40, 0.06), hair)
+	_add_box(body, "PuffMid", Vector3(0.42, 0.16, 0.38), Vector3(0.0, 2.36, 0.06), hair_hi)
+	_add_box(body, "PuffTop", Vector3(0.22, 0.14, 0.22), Vector3(0.0, 2.60, 0.06), hair)
+	_add_box(body, "PuffTie", Vector3(0.30, 0.06, 0.26), Vector3(0.0, 2.255, 0.05), gold)
+
+
+## Farida: fair skin, long straight dark hair, cream hoodie, light blue jeans.
+func _build_farida(p: Node3D) -> void:
+	var body := Node3D.new()
+	body.name = "Body"
+	body.scale = Vector3(0.93, 0.96, 0.93)
+	p.add_child(body)
+	var skin := Color("e3bd9c")
+	var skin_dark := Color("c9a07e")
+	var hair := Color("3a261c")
+	var hair_hi := Color("4a3226")
+	var hoodie := Color("efe2c8")
+	var hoodie_dark := Color("d7c7a8")
+	var jeans := Color("6f93b8")
+	var string_col := Color("f7f2e6")
+	for side in [-1.0, 1.0]:
+		_add_box(body, "Thigh", Vector3(0.22, 0.22, 0.56), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(body, "UpperArm", Vector3(0.20, 0.48, 0.24), Vector3(0.43 * side, 1.42, 0.0), hoodie, Vector3(0.0, 0.0, 8.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.19, 0.40, 0.23), Vector3(0.44 * side, 0.99, -0.10), hoodie_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "Hand", Vector3(0.15, 0.14, 0.16), Vector3(0.44 * side, 0.80, -0.29), skin)
+		_add_box(body, "LongHairSide", Vector3(0.09, 0.60, 0.26), Vector3(0.235 * side, 1.78, 0.10), hair)
+		_add_box(body, "LongHairFront", Vector3(0.10, 0.46, 0.10), Vector3(0.21 * side, 1.88, -0.12), hair)
+		_add_box(body, "Ear", Vector3(0.04, 0.09, 0.09), Vector3(0.215 * side, 1.96, 0.0), skin_dark)
+		_add_box(body, "Eye", Vector3(0.06, 0.065, 0.03), Vector3(0.09 * side, 1.98, -0.20), Color("1b1a1c"))
+		_add_box(body, "Brow", Vector3(0.10, 0.03, 0.03), Vector3(0.09 * side, 2.05, -0.205), hair)
+		_add_box(body, "Drawstring", Vector3(0.025, 0.22, 0.03), Vector3(0.055 * side, 1.50, -0.20), string_col)
+	_add_box(body, "Torso", Vector3(0.58, 0.84, 0.36), Vector3(0.0, 1.26, 0.02), hoodie)
+	_add_box(body, "Pocket", Vector3(0.36, 0.18, 0.05), Vector3(0.0, 1.06, -0.185), hoodie_dark)
+	_add_box(body, "HoodBack", Vector3(0.50, 0.18, 0.18), Vector3(0.0, 1.70, 0.19), hoodie_dark)
+	_add_box(body, "Neck", Vector3(0.14, 0.12, 0.14), Vector3(0.0, 1.72, 0.0), skin)
+	_add_box(body, "Head", Vector3(0.40, 0.40, 0.36), Vector3(0.0, 1.93, 0.0), skin)
+	_add_box(body, "Nose", Vector3(0.065, 0.10, 0.10), Vector3(0.0, 1.91, -0.20), skin_dark)
+	_add_box(body, "Smile", Vector3(0.12, 0.035, 0.03), Vector3(0.0, 1.845, -0.19), Color("9a4a4a"))
+	_add_box(body, "HairTop", Vector3(0.46, 0.18, 0.42), Vector3(0.0, 2.13, 0.04), hair)
+	_add_box(body, "HairBack", Vector3(0.46, 0.60, 0.18), Vector3(0.0, 1.82, 0.20), hair)
+	_add_box(body, "Fringe", Vector3(0.36, 0.12, 0.08), Vector3(0.0, 2.17, -0.185), hair_hi)
+	_add_box(body, "SidePart", Vector3(0.10, 0.18, 0.08), Vector3(0.17, 2.10, -0.17), hair)
+
+
+## Ziad: backward cap over messy hair, open checkered shirt over a white tee,
+## khaki pants.
+func _build_ziad(p: Node3D) -> void:
+	var body := Node3D.new()
+	body.name = "Body"
+	body.scale = Vector3(1.0, 0.98, 1.0)
+	p.add_child(body)
+	var skin := Color("c8966a")
+	var skin_dark := Color("ad7e55")
+	var cap := Color("2f6a5a")
+	var cap_dark := Color("245247")
+	var shirt := Color("d9d2c0")
+	var shirt_dark := Color("b9b09a")
+	var check := Color("8a8270")
+	var tee := Color("f6f0e2")
+	var khaki := Color("b09a6c")
+	var hair := Color("2a1e18")
+	for side in [-1.0, 1.0]:
+		_add_box(body, "Thigh", Vector3(0.23, 0.23, 0.58), Vector3(0.18 * side, 0.62, -0.10), khaki)
+		_add_box_r(body, "UpperArm", Vector3(0.21, 0.48, 0.25), Vector3(0.44 * side, 1.42, 0.0), shirt, Vector3(0.0, 0.0, 8.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.20, 0.42, 0.23), Vector3(0.45 * side, 0.99, -0.11), shirt_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.45 * side, 0.79, -0.31), skin_dark)
+		_add_box(body, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.22 * side, 2.02, 0.0), skin_dark)
+		_add_box(body, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.09 * side, 2.05, -0.20), Color("1b1a1c"))
+		_add_box(body, "Brow", Vector3(0.11, 0.035, 0.03), Vector3(0.09 * side, 2.115, -0.205), hair)
+		_add_box(body, "HairSide", Vector3(0.06, 0.18, 0.24), Vector3(0.215 * side, 2.13, 0.03), hair)
+		_add_box(body, "HairFringe", Vector3(0.14, 0.09, 0.07), Vector3(0.13 * side, 2.235, -0.20), hair)
+		_add_box(body, "CheckSide", Vector3(0.05, 0.20, 0.03), Vector3(0.24 * side, 1.48, -0.20), check)
+		_add_box(body, "CheckLow", Vector3(0.15, 0.04, 0.03), Vector3(0.21 * side, 1.14, -0.20), check)
+		_add_box(body, "ShirtSide", Vector3(0.06, 0.88, 0.38), Vector3(0.29 * side, 1.26, 0.02), shirt_dark)
+	_add_box(body, "Torso", Vector3(0.58, 0.84, 0.34), Vector3(0.0, 1.26, 0.02), tee)
+	_add_box(body, "ShirtFrontL", Vector3(0.19, 0.86, 0.06), Vector3(-0.21, 1.26, -0.165), shirt)
+	_add_box(body, "ShirtFrontR", Vector3(0.19, 0.86, 0.06), Vector3(0.21, 1.26, -0.165), shirt)
+	_add_box(body, "ShirtBack", Vector3(0.60, 0.86, 0.08), Vector3(0.0, 1.26, 0.19), shirt)
+	_add_box(body, "CheckTop", Vector3(0.15, 0.04, 0.03), Vector3(-0.21, 1.58, -0.20), check)
+	_add_box(body, "CheckMid", Vector3(0.15, 0.04, 0.03), Vector3(0.21, 1.36, -0.20), check)
+	_add_box(body, "PocketChest", Vector3(0.10, 0.10, 0.03), Vector3(0.21, 1.48, -0.20), shirt_dark)
+	_add_box(body, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.78, 0.0), skin)
+	_add_box(body, "Head", Vector3(0.42, 0.42, 0.40), Vector3(0.0, 2.03, 0.0), skin)
+	_add_box(body, "Jaw", Vector3(0.34, 0.10, 0.34), Vector3(0.0, 1.86, -0.01), skin)
+	_add_box(body, "Nose", Vector3(0.08, 0.12, 0.11), Vector3(0.0, 2.0, -0.225), skin_dark)
+	_add_box(body, "Smile", Vector3(0.12, 0.03, 0.03), Vector3(0.0, 1.915, -0.20), Color("7c4a3a"))
+	_add_box(body, "HairTop", Vector3(0.44, 0.14, 0.42), Vector3(0.0, 2.24, 0.02), hair)
+	_add_box(body, "HairBack", Vector3(0.42, 0.20, 0.10), Vector3(0.0, 2.08, 0.17), hair)
+	_add_box(body, "CapDome", Vector3(0.48, 0.13, 0.26), Vector3(0.0, 2.34, 0.05), cap)
+	_add_box(body, "CapTop", Vector3(0.40, 0.09, 0.20), Vector3(0.0, 2.42, 0.05), cap_dark)
+	_add_box(body, "CapBrim", Vector3(0.42, 0.055, 0.26), Vector3(0.0, 2.29, 0.27), cap_dark)
+	_add_box(body, "CapBand", Vector3(0.44, 0.06, 0.06), Vector3(0.0, 2.30, -0.17), cap)
+	_add_box(body, "CapStrap", Vector3(0.14, 0.04, 0.04), Vector3(0.0, 2.30, -0.205), cap_dark)
+	_add_box(body, "CapBuckle", Vector3(0.06, 0.05, 0.03), Vector3(0.0, 2.30, -0.225), Color("e0b25c"))
+
+
+## Youssef: light olive skin, short wavy hair, thin black glasses, grey
+## crewneck with a white collar showing, navy jeans.
+func _build_youssef(p: Node3D) -> void:
+	var skin := Color("d8b28c")
+	var skin_dark := Color("bf9874")
+	var hair := Color("2f2219")
+	var hair_hi := Color("3e2e22")
+	var sweater := Color("8a8f96")
+	var sweater_dark := Color("747980")
+	var collar := Color("f0e8d6")
+	var jeans := Color("2f3f5c")
+	var glasses := Color("1b1a1c")
+	var lens := Color("cfe6ea")
+	for side in [-1.0, 1.0]:
+		_add_box(p, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), jeans)
+		_add_box_r(p, "UpperArm", Vector3(0.21, 0.50, 0.25), Vector3(0.44 * side, 1.44, 0.0), sweater, Vector3(0.0, 0.0, 7.0 * side))
+		_add_box_r(p, "Forearm", Vector3(0.20, 0.42, 0.23), Vector3(0.45 * side, 1.00, -0.11), sweater_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(p, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.45 * side, 0.79, -0.31), skin_dark)
+		_add_box(p, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.225 * side, 2.05, 0.02), skin_dark)
+		_add_box(p, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.10 * side, 2.09, -0.20), Color("1b1a1c"))
+		_add_box(p, "Brow", Vector3(0.11, 0.03, 0.03), Vector3(0.10 * side, 2.155, -0.205), hair)
+		_add_box(p, "GlassesRim", Vector3(0.15, 0.12, 0.03), Vector3(0.10 * side, 2.09, -0.225), glasses)
+		_add_box(p, "GlassesLens", Vector3(0.10, 0.07, 0.035), Vector3(0.10 * side, 2.09, -0.228), lens)
+		_add_box(p, "GlassesArm", Vector3(0.03, 0.03, 0.16), Vector3(0.20 * side, 2.09, -0.13), glasses)
+		_add_box_r(p, "CollarSide", Vector3(0.11, 0.10, 0.05), Vector3(0.085 * side, 1.70, -0.17), collar, Vector3(0.0, 0.0, 18.0 * side))
+		_add_box(p, "SideHair", Vector3(0.06, 0.18, 0.26), Vector3(0.20 * side, 2.16, 0.06), hair)
+	_add_box(p, "Torso", Vector3(0.64, 0.88, 0.38), Vector3(0.0, 1.30, 0.02), sweater)
+	_add_box(p, "RibHem", Vector3(0.66, 0.08, 0.40), Vector3(0.0, 0.89, 0.02), sweater_dark)
+	_add_box(p, "CollarBand", Vector3(0.32, 0.08, 0.30), Vector3(0.0, 1.73, 0.0), sweater_dark)
+	_add_box(p, "ShirtCollar", Vector3(0.20, 0.07, 0.06), Vector3(0.0, 1.735, -0.165), collar)
 	_add_box(p, "Neck", Vector3(0.15, 0.14, 0.15), Vector3(0.0, 1.80, 0.0), skin)
-	_add_box(p, "Head", Vector3(0.40, 0.42, 0.38), Vector3(0.0, 2.03, 0.0), skin)
-	_add_box(p, "Nose", Vector3(0.07, 0.13, 0.12), Vector3(0.0, 2.01, -0.22), skin_dark)
-	_add_box(p, "Moustache", Vector3(0.26, 0.065, 0.06), Vector3(0.0, 1.945, -0.20), Color("6f5f54"))
-	_add_box(p, "CapBrim", Vector3(0.44, 0.055, 0.22), Vector3(0.0, 2.265, -0.16), vest_dark)
-	_add_box(p, "CapCrown", Vector3(0.46, 0.13, 0.42), Vector3(0.0, 2.31, 0.03), vest)
-	_add_box(p, "CapButton", Vector3(0.07, 0.03, 0.07), Vector3(0.0, 2.385, 0.03), vest_dark)
-
-
-## Juniper: short and round, gold shawl, green scarf, round glasses, hair bun.
-func _build_juniper(p: Node3D) -> void:
-	var skin := Color("c68e64")
-	var shawl := Color("c58d2e")
-	var shawl_dark := Color("a87422")
-	var cream := Color("efe3c8")
-	var hair := Color("5a3324")
-	for side in [-1.0, 1.0]:
-		_add_box(p, "Thigh", Vector3(0.24, 0.22, 0.56), Vector3(0.18 * side, 0.62, -0.08), shawl_dark)
-		_add_box_r(p, "UpperArm", Vector3(0.20, 0.44, 0.24), Vector3(0.46 * side, 1.36, 0.0), shawl, Vector3(0.0, 0.0, 12.0 * side))
-		_add_box_r(p, "Forearm", Vector3(0.19, 0.38, 0.22), Vector3(0.47 * side, 1.00, -0.10), shawl, Vector3(32.0, 0.0, 0.0))
-		_add_box(p, "Hand", Vector3(0.16, 0.15, 0.16), Vector3(0.47 * side, 0.83, -0.27), skin)
-		_add_box(p, "SideHair", Vector3(0.08, 0.26, 0.34), Vector3(0.24 * side, 1.94, 0.06), hair)
-		_add_box(p, "GlassesRim", Vector3(0.15, 0.13, 0.03), Vector3(0.105 * side, 1.94, -0.215), Color("e0b25c"))
-		_add_box(p, "GlassesLens", Vector3(0.085, 0.075, 0.035), Vector3(0.105 * side, 1.94, -0.218), Color("cfe6ea"))
-		_add_box(p, "Cheek", Vector3(0.07, 0.05, 0.02), Vector3(0.17 * side, 1.85, -0.20), Color("c97b6b"))
-		_add_box(p, "Earring", Vector3(0.05, 0.06, 0.05), Vector3(0.24 * side, 1.80, -0.04), Color("e0b25c"))
-	_add_box(p, "Torso", Vector3(0.74, 0.76, 0.46), Vector3(0.0, 1.24, 0.02), shawl)
-	_add_box(p, "Blouse", Vector3(0.26, 0.32, 0.05), Vector3(0.0, 1.36, -0.215), cream)
-	_add_box(p, "ShawlCollar", Vector3(0.72, 0.14, 0.50), Vector3(0.0, 1.56, 0.02), shawl_dark)
-	_add_box(p, "Scarf", Vector3(0.34, 0.10, 0.08), Vector3(0.0, 1.68, -0.20), Color("3f6b55"))
-	_add_box(p, "ScarfTail", Vector3(0.12, 0.26, 0.07), Vector3(0.12, 1.55, -0.235), Color("3f6b55"))
-	_add_box(p, "Neck", Vector3(0.15, 0.10, 0.15), Vector3(0.0, 1.66, 0.0), skin)
-	_add_box(p, "Head", Vector3(0.44, 0.42, 0.40), Vector3(0.0, 1.90, 0.0), skin)
-	_add_box(p, "GlassesBridge", Vector3(0.07, 0.03, 0.03), Vector3(0.0, 1.94, -0.215), Color("e0b25c"))
-	_add_box(p, "Smile", Vector3(0.14, 0.03, 0.03), Vector3(0.0, 1.79, -0.202), Color("7c3a3a"))
-	_add_box(p, "HairTop", Vector3(0.50, 0.16, 0.46), Vector3(0.0, 2.13, 0.03), hair)
-	_add_box(p, "HairBun", Vector3(0.22, 0.20, 0.22), Vector3(0.0, 2.30, 0.10), hair)
-	_add_box(p, "BunTie", Vector3(0.24, 0.05, 0.24), Vector3(0.0, 2.21, 0.10), Color("e0b25c"))
-
-
-## Sable: hooded indigo cloak, brass mantle trim, glowing amber eyes.
-func _build_sable(p: Node3D) -> void:
-	var cloak := Color("4a3b7a")
-	var cloak_dark := Color("3c3166")
-	var hood := Color("5b4a8f")
-	var pale := Color("d9c2ab")
-	var brass := Color("e0b25c")
-	for side in [-1.0, 1.0]:
-		_add_box_r(p, "Sleeve", Vector3(0.24, 0.44, 0.28), Vector3(0.50 * side, 1.40, 0.02), cloak_dark, Vector3(0.0, 0.0, 14.0 * side))
-		_add_box_r(p, "SleeveFore", Vector3(0.23, 0.40, 0.26), Vector3(0.50 * side, 1.02, -0.09), cloak_dark, Vector3(32.0, 0.0, 0.0))
-		_add_box(p, "Cuff", Vector3(0.25, 0.06, 0.28), Vector3(0.50 * side, 0.86, -0.25), brass)
-		_add_box(p, "Hand", Vector3(0.15, 0.15, 0.16), Vector3(0.50 * side, 0.80, -0.30), pale)
-		_add_box(p, "Eye", Vector3(0.085, 0.035, 0.03), Vector3(0.085 * side, 2.03, -0.292), Color("f4c752"), 1.3)
-		_add_box(p, "Brow", Vector3(0.10, 0.025, 0.03), Vector3(0.085 * side, 2.085, -0.292), Color("3a2c55"))
-	_add_box(p, "CloakBase", Vector3(0.66, 0.30, 0.52), Vector3(0.0, 0.72, 0.0), cloak_dark)
-	_add_box(p, "Cloak", Vector3(0.78, 1.02, 0.46), Vector3(0.0, 1.34, 0.04), cloak)
-	_add_box(p, "Mantle", Vector3(0.96, 0.20, 0.56), Vector3(0.0, 1.78, 0.03), hood)
-	_add_box(p, "MantleTrim", Vector3(0.98, 0.06, 0.58), Vector3(0.0, 1.67, 0.03), brass)
-	_add_box_r(p, "Clasp", Vector3(0.13, 0.13, 0.05), Vector3(0.0, 1.56, -0.20), brass, Vector3(0.0, 0.0, 45.0))
-	_add_box(p, "Hood", Vector3(0.56, 0.56, 0.52), Vector3(0.0, 1.99, 0.05), hood)
-	_add_box(p, "HoodPeak", Vector3(0.30, 0.20, 0.36), Vector3(0.0, 2.32, 0.14), cloak_dark)
-	_add_box(p, "HoodRim", Vector3(0.40, 0.44, 0.06), Vector3(0.0, 1.99, -0.215), cloak_dark)
-	_add_box(p, "Face", Vector3(0.32, 0.36, 0.08), Vector3(0.0, 1.99, -0.245), pale)
-
-
-## Pike: broad and heavy, bald, huge dark beard, green waistcoat, brass buckle.
-func _build_pike(p: Node3D) -> void:
-	var skin := Color("7d5236")
-	var skin_dark := Color("64402a")
-	var vest := Color("4f7c58")
-	var cream := Color("cbbf9f")
-	var beard := Color("2e211b")
-	for side in [-1.0, 1.0]:
-		_add_box(p, "Thigh", Vector3(0.30, 0.26, 0.62), Vector3(0.24 * side, 0.64, -0.10), Color("2f3a33"))
-		_add_box_r(p, "UpperArm", Vector3(0.28, 0.52, 0.32), Vector3(0.63 * side, 1.44, 0.0), cream, Vector3(0.0, 0.0, 14.0 * side))
-		_add_box_r(p, "Forearm", Vector3(0.26, 0.46, 0.30), Vector3(0.63 * side, 1.02, -0.12), skin, Vector3(32.0, 0.0, 0.0))
-		_add_box(p, "Hand", Vector3(0.22, 0.18, 0.20), Vector3(0.63 * side, 0.83, -0.33), skin_dark)
-		_add_box(p, "Ear", Vector3(0.07, 0.13, 0.10), Vector3(0.26 * side, 2.07, 0.02), skin_dark)
-		_add_box(p, "Brow", Vector3(0.15, 0.055, 0.04), Vector3(0.11 * side, 2.18, -0.225), Color("2a1d16"))
-		_add_box(p, "Eye", Vector3(0.055, 0.055, 0.03), Vector3(0.11 * side, 2.11, -0.225), Color("1b1a1c"))
-		_add_box(p, "Sideburn", Vector3(0.08, 0.30, 0.20), Vector3(0.235 * side, 1.97, -0.10), beard)
-	_add_box(p, "Torso", Vector3(0.94, 0.94, 0.54), Vector3(0.0, 1.36, 0.02), vest)
-	_add_box(p, "ShirtCollar", Vector3(0.40, 0.12, 0.06), Vector3(0.0, 1.78, -0.245), cream)
-	_add_box(p, "ShirtStrip", Vector3(0.12, 0.44, 0.04), Vector3(0.0, 1.46, -0.25), cream)
-	_add_box(p, "Belt", Vector3(0.96, 0.13, 0.56), Vector3(0.0, 0.94, 0.02), Color("3a2a1e"))
-	_add_box(p, "Buckle", Vector3(0.16, 0.14, 0.05), Vector3(0.0, 0.94, -0.265), Color("e0b25c"))
-	_add_box(p, "Neck", Vector3(0.30, 0.14, 0.28), Vector3(0.0, 1.86, 0.0), skin)
-	_add_box(p, "Head", Vector3(0.46, 0.42, 0.44), Vector3(0.0, 2.07, 0.0), skin)
-	_add_box(p, "Earring", Vector3(0.05, 0.09, 0.05), Vector3(0.275, 1.96, 0.02), Color("e0b25c"))
-	_add_box(p, "Nose", Vector3(0.09, 0.11, 0.10), Vector3(0.0, 2.04, -0.25), skin_dark)
-	_add_box(p, "Beard", Vector3(0.46, 0.34, 0.14), Vector3(0.0, 1.86, -0.26), beard)
-	_add_box(p, "BeardTip", Vector3(0.30, 0.16, 0.12), Vector3(0.0, 1.68, -0.24), beard)
-	_add_box(p, "Moustache", Vector3(0.34, 0.11, 0.07), Vector3(0.0, 2.01, -0.255), Color("3a2a22"))
+	_add_box(p, "Head", Vector3(0.40, 0.42, 0.38), Vector3(0.0, 2.05, 0.0), skin)
+	_add_box(p, "GlassesBridge", Vector3(0.07, 0.03, 0.03), Vector3(0.0, 2.095, -0.225), glasses)
+	_add_box(p, "Nose", Vector3(0.07, 0.13, 0.11), Vector3(0.0, 2.02, -0.22), skin_dark)
+	_add_box(p, "Mouth", Vector3(0.11, 0.03, 0.03), Vector3(0.0, 1.93, -0.195), Color("7c4a3a"))
+	_add_box(p, "HairTop", Vector3(0.44, 0.14, 0.42), Vector3(0.0, 2.29, 0.03), hair)
+	_add_box(p, "WaveA", Vector3(0.20, 0.10, 0.14), Vector3(-0.10, 2.35, -0.06), hair_hi)
+	_add_box(p, "WaveB", Vector3(0.18, 0.09, 0.14), Vector3(0.10, 2.35, 0.02), hair)
+	_add_box(p, "WaveC", Vector3(0.18, 0.10, 0.14), Vector3(0.02, 2.34, 0.14), hair_hi)
+	_add_box(p, "HairFront", Vector3(0.34, 0.07, 0.06), Vector3(0.0, 2.225, -0.175), hair)
+	_add_box(p, "HairBack", Vector3(0.40, 0.20, 0.10), Vector3(0.0, 2.12, 0.17), hair)
 
 
 func _build_chip_stack(parent: Node3D, index: int, accent: Color) -> Node3D:

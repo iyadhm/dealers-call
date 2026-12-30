@@ -120,6 +120,11 @@ static func halve_bankroll(amount: int) -> int:
 	return maxi(0, int(maxi(0, amount) / 2.0))
 
 
+## True when the seat has money but one win (a double) reaches the match target.
+static func at_match_point(bankroll: int, win_target: int = 10000000) -> bool:
+	return bankroll > 0 and bankroll < win_target and double_bankroll(bankroll) >= win_target
+
+
 static func can_pay_offer(dealer_bankroll: int, offer_amount: int) -> bool:
 	return offer_amount > 0 and dealer_bankroll >= offer_amount
 

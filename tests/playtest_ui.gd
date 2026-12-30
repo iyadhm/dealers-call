@@ -184,6 +184,77 @@ func _run() -> void:
 	var hud: Variant = _main.hud
 
 	# =======================================================================
+	print("== 0. main menu: name, character, Play ==")
+	# =======================================================================
+	_ok(hud.is_main_menu_open(), "main menu shows at boot")
+	_ok(not _main.is_dealing() and c.players.is_empty(), "no match runs before Play")
+	_ok(hud._char_grid.get_child_count() == 8, "main menu lists all eight characters")
+	_ok(hud._main_menu_overlay.find_child("Online*", true, false) == null, "no online button is shown yet")
+	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "campus terrace is the default map at boot")
+	_ok(_main.room._preview_character != null, "a character preview stands in the scene at boot")
+	_ok(hud._map_buttons.has("terrace") and hud._map_buttons.has("observatory"), "location picker offers both maps")
+	var mm_panel: Control = hud._main_menu_overlay.find_child("MainMenuPanel", true, false) as Control
+	_ok(mm_panel != null and Rect2(Vector2.ZERO, hud.get_viewport().get_visible_rect().size).encloses(mm_panel.get_global_rect()), "main menu panel fits inside the window")
+	# Swap locations with real clicks.
+	await _click(hud._map_buttons["observatory"])
+	await _frames(4)
+	_ok(_main.current_map_id == "observatory" and not _main.room.has_method("_build_kiosk"), "clicking Observatory loads the night room behind the menu")
+	_ok(_main.room._preview_character != null, "character preview stays visible in the observatory")
+	await _click(hud._map_buttons["terrace"])
+	await _frames(4)
+	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "clicking Campus Terrace loads the courtyard again")
+	var name_le: LineEdit = hud._name_edit
+	await _click_at(name_le.get_global_rect().get_center())
+	_ok(root.gui_get_focus_owner() == name_le, "clicking the name box focuses it")
+	await _tap(KEY_END)
+	for i in range(10):
+		await _tap(KEY_BACKSPACE)
+	await _type_text("Ace")
+	_ok(name_le.text.contains("Ace"), "typed name appears in the name box")
+	await _click(hud._char_buttons["ziad"])
+	_ok(hud._player_character == "ziad", "clicking a character selects it")
+	_ok(str(hud._char_buttons["ziad"].text).begins_with(">"), "the selected character is marked")
+	await _frames(3)
+	_ok(_main.room._preview_character != null and _main.room._preview_character.find_children("*", "MeshInstance3D", true, false).size() > 5, "chosen character model shows in the scene during selection")
+	# Winning prize picker via the real popup (default $10,000,000, row 2).
+	_ok(hud._prize_option != null and hud._prize_option.get_selected_id() == 10000000, "winning prize defaults to $10,000,000")
+	await _click(hud._prize_option)
+	await _frames(3)
+	var prize_popup: PopupMenu = hud._prize_option.get_popup()
+	_ok(prize_popup.visible, "clicking the prize option opens its popup")
+	if prize_popup.visible:
+		var p_top: float = prize_popup.get_theme_stylebox("panel").content_margin_top
+		var p_sep: float = float(prize_popup.get_theme_constant("v_separation"))
+		var p_item_h: float = (prize_popup.size.y - p_top * 2.0 - p_sep * 4.0) / 5.0
+		var p_row: int = 3
+		var p_pos := Vector2(
+			prize_popup.position.x + prize_popup.size.x * 0.5,
+			prize_popup.position.y + p_top + float(p_row) * (p_item_h + p_sep) + p_item_h * 0.5
+		)
+		await _click_at(p_pos)
+		await _frames(3)
+		_ok(hud._prize_option.get_selected_id() == 25000000, "clicking '$25,000,000' selects the winning prize")
+		_ok(hud.get_profile().get("win_target", 0) == 25000000, "prize pick goes into the match profile")
+		_ok(not prize_popup.visible, "prize popup closes after a choice")
+		if prize_popup.visible:
+			await _tap(KEY_ESCAPE)
+	var play_btn: Button = _find_button(hud._main_menu_overlay, "Play")
+	_ok(play_btn != null, "Play button exists")
+	await _click(play_btn)
+	await _frames(4)
+	_ok(not hud.is_main_menu_open(), "Play closes the main menu")
+	_ok(c.players.size() == 4 and c.players[0].name == "Ace", "Play starts the match with the typed name")
+	_ok(c.win_target == 25000000, "Play starts the match with the chosen winning prize")
+	hud._prize_option.select(2)
+	hud._on_prize_selected(2)
+	_ok(c.win_target == 10000000 and hud.get_profile().get("win_target", 0) == 10000000, "prize picker can be set back to $10,000,000")
+	_ok(c.players[0].accent == Color("f0c36a"), "player seat uses the chosen character's color")
+	var bot_names: Array[String] = []
+	for i in range(1, c.players.size()):
+		bot_names.append(c.players[i].name)
+	_ok(not bot_names.has("Ziad"), "the chosen character is not also a bot")
+
+	# =======================================================================
 	print("== 1. boot, cursor, menu ==")
 	# =======================================================================
 	# A real click on the window skips the opening deal animation.
@@ -215,6 +286,11 @@ func _run() -> void:
 	var old_vol: float = _main.audio._volume
 	await _click_at(Vector2(vol_rect.position.x + vol_rect.size.x * 0.20, vol_rect.get_center().y))
 	_ok(absf(_main.audio._volume - old_vol) > 0.05, "clicking the volume slider changes the sound volume")
+	# Room sound slider: click near the right.
+	var room_rect: Rect2 = hud._room_slider.get_global_rect()
+	var old_room: float = _main.audio._room_volume
+	await _click_at(Vector2(room_rect.position.x + room_rect.size.x * 0.85, room_rect.get_center().y))
+	_ok(absf(_main.audio._room_volume - old_room) > 0.05, "clicking the room sound slider changes the ambience level")
 	# Checkboxes.
 	await _click(hud._invert_check)
 	_ok(_main.view.invert_y, "clicking Invert Y turns it on")
@@ -352,7 +428,7 @@ func _run() -> void:
 	_ok(screen.encloses(res_rect), "scorecard panel stays inside the screen")
 	_ok(not res_rect.intersects(act_rect), "scorecard panel does not overlap the action panel")
 	_ok(res_rect.position.x > 900.0, "scorecard panel sits in the right-hand column during showdown")
-	_ok(hud._result_body.text.contains("WIN") or hud._result_body.text.contains("LOSE") or hud._result_body.text.contains("TIE"), "scorecard lists the showdown verdicts")
+	_ok(hud.result_text().contains("WIN") or hud.result_text().contains("LOSE") or hud.result_text().contains("TIE"), "scorecard lists the showdown verdicts")
 	# Every showdown label panel stays clear of the action panel.
 	var overlap_found: bool = false
 	for entry in hud._showdown_marker_pool:
@@ -368,7 +444,11 @@ func _run() -> void:
 	await _click_at(Vector2(640.0, 360.0))
 	await _frames(4)
 	_ok(not _main.is_showdown_active() and not _main.is_dealing(), "round 2 returns to the seat with cards dealt")
-	_ok(hud._log_panel.visible, "Table Talk log returns in normal play")
+	_ok(not hud._log_panel.visible, "log panel is closed in normal play by default")
+	await _click(hud._log_button)
+	_ok(hud._log_panel.visible, "clicking Log opens the table log")
+	await _click(hud._log_button)
+	_ok(not hud._log_panel.visible, "clicking Log again closes the table log")
 
 	# =======================================================================
 	print("== 3. human dealer responding to a bot offer: Accept and Refuse ==")
@@ -454,6 +534,45 @@ func _run() -> void:
 	await _check_showdown(c, 1)
 	await _check_showdown(c, 3)
 	await _check_showdown(c, 4)
+
+	# =======================================================================
+	print("== 7. win screen and custom winning prize ==")
+	# =======================================================================
+	hud.set_win_target(200000)
+	await _start_match(c, 4, _find_seed(4, 0))
+	await _free_cursor()
+	_ok(c.win_target == 200000, "match starts with the custom $200,000 prize")
+	_set_hand(c, 0, [4, 4, 4, 4])
+	for i in range(1, 4):
+		_set_hand(c, i, [0, 1, 2, 3])
+	_main._rebuild_cards()
+	await _click(hud._btn_double)
+	var win_waited: float = 0.0
+	while win_waited < 25.0 and c.phase != "round_end" and c.phase != "game_over":
+		if _main.is_showdown_active():
+			await _click_at(Vector2(640.0, 360.0))
+		elif hud._btn_refuse.is_visible_in_tree():
+			await _click(hud._btn_refuse)
+		await create_timer(0.1).timeout
+		win_waited += 0.1
+	_ok(c.phase == "game_over" and c.match_winner == 0, "round win at the custom prize ends the match")
+	if _main.is_showdown_active() and _main.is_showdown_animating():
+		await _click_at(Vector2(640.0, 360.0))
+	await _frames(5)
+	_ok(hud._win_overlay.visible, "win screen shows when the match ends")
+	_ok(hud._win_title.text == "YOU WIN!", "win screen shows YOU WIN for the human winner")
+	_ok(hud.win_text().contains("PRIZE") and hud.win_text().contains("200,000"), "win screen shows the custom prize")
+	var win_panel: Control = hud._win_overlay.find_child("WinPanel", true, false) as Control
+	_ok(win_panel != null and Rect2(Vector2.ZERO, view_size).encloses(win_panel.get_global_rect()), "win screen panel fits inside the window")
+	var again_btn: Button = _find_button(hud._win_overlay, "Play Again (Enter)")
+	_ok(again_btn != null, "Play Again button exists on the win screen")
+	if again_btn != null:
+		await _click(again_btn)
+	await _frames(5)
+	_ok(c.round_number == 1 and c.phase == "dealer_choice", "Play Again starts a new match")
+	_ok(c.win_target == 200000, "Play Again keeps the custom prize")
+	_ok(not hud._win_overlay.visible, "win screen hides after Play Again")
+	hud.set_win_target(GameController.WIN_TARGET)
 
 	print("")
 	print("PLAYTEST: %d passed, %d failed" % [_passes, _fails.size()])

@@ -20,6 +20,9 @@ const MIN_SEATS := 3
 const MAX_SEATS := 5
 const HUMAN_INDEX := 0
 const EVENT_LOG_LIMIT := 6
+## Each non-dealer may request (or change) a deal this many times per round.
+## After the last request is refused, that player must challenge or fold.
+const MAX_DEAL_REQUESTS := 3
 
 # Phases of a round. Showdown resolves synchronously into ROUND_END or GAME_OVER.
 const PHASE_DEALER_CHOICE := "dealer_choice"
@@ -30,20 +33,55 @@ const PHASE_CHALLENGE_DECISION := "challenge_decision"
 const PHASE_ROUND_END := "round_end"
 const PHASE_GAME_OVER := "game_over"
 
+## Eight table characters: casual Egyptian friends. Each one can be the
+## player's pick or a bot: the profile is the bot style (cautious / deal / bold)
+## and the accent is the character's color for name plates and chip stacks.
+## skin / hair / top are used for the small menu portrait. The first four are
+## the default bot line-up for seats 1..4 in a plain start_match() call.
 const BOT_ROSTER: Array[Dictionary] = [
-	{"name": "Marlow", "profile": "cautious", "accent": "d96d54"},
-	{"name": "Juniper", "profile": "deal", "accent": "d8a642"},
-	{"name": "Sable", "profile": "bold", "accent": "8f78c9"},
-	{"name": "Pike", "profile": "bold", "accent": "6caa73"},
+	{"id": "abdeen", "name": "Abdeen", "profile": "cautious", "accent": "9a7fe0", "skin": "c79a76", "hair": "241b17", "top": "3b4859", "blurb": "Jacket over a hoodie, hood up, hair swept forward. Watches before he acts."},
+	{"id": "iyad", "name": "Iyad", "profile": "deal", "accent": "e0a43c", "skin": "d2a987", "hair": "4a3324", "top": "b9c9a8", "blurb": "Short and sharp. Curly hair, open shirt. Likes to talk a deal."},
+	{"id": "malek", "name": "Malek", "profile": "bold", "accent": "4f9fe0", "skin": "6f4a33", "hair": "1c1614", "top": "2f5fc4", "blurb": "Blue hoodie, short hair, long face. Calm, bold calls."},
+	{"id": "karim", "name": "Karim", "profile": "bold", "accent": "6cc58a", "skin": "5e3d2b", "hair": "1a1512", "top": "2b6fd6", "blurb": "Blue pullover, clean fade, black pants. Bold and neat."},
+	{"id": "nour", "name": "Nour", "profile": "bold", "accent": "d9689a", "skin": "6a4632", "hair": "1f1815", "top": "d9a441", "blurb": "Curly puff, gold hoops, mustard cardigan. Lively and bold."},
+	{"id": "farida", "name": "Farida", "profile": "cautious", "accent": "e0785a", "skin": "e3bd9c", "hair": "3a261c", "top": "efe2c8", "blurb": "Long dark hair, cream hoodie. Careful and quiet."},
+	{"id": "ziad", "name": "Ziad", "profile": "deal", "accent": "f0c36a", "skin": "c8966a", "hair": "2a1e18", "top": "d9d2c0", "blurb": "Backward cap, open checkered shirt. Always ready to deal."},
+	{"id": "youssef", "name": "Youssef", "profile": "cautious", "accent": "9fb6c9", "skin": "d8b28c", "hair": "2f2219", "top": "8a8f96", "blurb": "Glasses, grey crewneck. Thinks twice before folding."},
 ]
+const DEFAULT_HUMAN_ACCENT := "4f9fe0"
+const DEFAULT_HUMAN_CHARACTER := "malek"
+
+
+static func character_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for info in BOT_ROSTER:
+		ids.append(str(info["id"]))
+	return ids
+
+
+static func character_info(id: String) -> Dictionary:
+	for info in BOT_ROSTER:
+		if str(info["id"]) == id:
+			return info
+	return {}
+
+
+static func character_info_or_default(id: String) -> Dictionary:
+	var info: Dictionary = character_info(id)
+	if info.is_empty():
+		return BOT_ROSTER[0]
+	return info
 
 
 class Seat extends RefCounted:
 	var name: String = ""
+	var character_id: String = ""
 	var bankroll: int = 0
 	var hand: Array[int] = []
 	var folded: bool = false
 	var doubled: bool = false
+	var deal_requests: int = 0
+	var last_request_amount: int = 0
 	var eliminated: bool = false
 	var human: bool = false
 	var profile: String = "bold"
@@ -62,8 +100,14 @@ var challengers: Array[int] = []
 var last_showdown: Dictionary = {}
 var last_round_winner: int = -1
 var match_winner: int = -1
+## Winning prize: a round winner reaches this bankroll or more and takes the
+## match. Chosen in the main menu and kept across rematches.
+var win_target: int = WIN_TARGET
 var status_text: String = ""
 var human_takeover_choice: String = ""
+var human_name: String = "You"
+var human_character_id: String = ""
+var _bot_ids: Array[String] = []
 var event_log: Array[String] = []
 
 var _offer_queue: Array[int] = []
@@ -76,8 +120,17 @@ var _old_dealer: int = -1
 # Match and round setup
 # ---------------------------------------------------------------------------
 
-func start_match(seat_total: int, seed_value: int = 0) -> void:
+## Starts a fresh match. The optional profile keeps the old two-argument
+## behaviour: player_name "You", default teal accent and the first four
+## roster characters as bots. Pass a player_character id and bot_character_ids
+## (from the main menu) to use any of the eight characters.
+func start_match(seat_total: int, seed_value: int = 0, player_name: String = "You", player_character: String = "", bot_character_ids: Array[String] = []) -> void:
 	seat_count = clampi(seat_total, MIN_SEATS, MAX_SEATS)
+	human_name = player_name.strip_edges()
+	if human_name == "":
+		human_name = "You"
+	human_character_id = player_character
+	_bot_ids = bot_character_ids.duplicate()
 	if seed_value != 0:
 		rng.seed = seed_value
 	else:
@@ -101,11 +154,17 @@ func start_match(seat_total: int, seed_value: int = 0) -> void:
 	event_log.clear()
 	phase = ""
 	status_text = "New match: $%s each. First to $%s and a round win takes it." % [
-		format_money(STARTING_BANKROLL), format_money(WIN_TARGET)
+		format_money(STARTING_BANKROLL), format_money(win_target)
 	]
 	_log(status_text)
 	sfx_requested.emit("shuffle")
 	_start_round()
+
+
+## Sets the winning prize (win target). The value stays for the next match
+## and for rematches; nothing changes in a match that is already running.
+func set_win_target(value: int) -> void:
+	win_target = maxi(1, value)
 
 
 func start_next_round() -> bool:
@@ -113,21 +172,34 @@ func start_next_round() -> bool:
 		_start_round()
 		return true
 	if phase == PHASE_GAME_OVER:
-		start_match(seat_count, 0)
+		_restart_match()
 		return true
 	return false
+
+
+## Rematch: keeps the player's name, character and the bot line-up.
+func _restart_match() -> void:
+	start_match(seat_count, 0, human_name, human_character_id, _bot_ids)
 
 
 func _build_seat(index: int) -> Seat:
 	var seat := Seat.new()
 	if index == HUMAN_INDEX:
-		seat.name = "You"
+		seat.name = human_name
 		seat.human = true
 		seat.profile = "human"
-		seat.accent = Color("47b9c7")
+		var human_info: Dictionary = character_info(human_character_id)
+		seat.character_id = human_character_id if not human_info.is_empty() else ""
+		seat.accent = Color(str(human_info.get("accent", DEFAULT_HUMAN_ACCENT)))
 	else:
-		var info: Dictionary = BOT_ROSTER[(index - 1) % BOT_ROSTER.size()]
+		var info: Dictionary = {}
+		if index - 1 < _bot_ids.size():
+			info = character_info(_bot_ids[index - 1])
+		if info.is_empty():
+			# Plain start_match() keeps the classic four-character line-up.
+			info = BOT_ROSTER[mini(index - 1, 3)]
 		seat.name = str(info["name"])
+		seat.character_id = str(info["id"])
 		seat.profile = str(info["profile"])
 		seat.accent = Color(str(info["accent"]))
 	seat.bankroll = STARTING_BANKROLL
@@ -143,11 +215,13 @@ func _start_round() -> void:
 			seat.eliminated = true
 		seat.folded = seat.eliminated
 		seat.doubled = false
+		seat.deal_requests = 0
+		seat.last_request_amount = 0
 
 	var active: Array[int] = _active_indices()
 	if active.is_empty():
 		# Defensive recovery; at least one seat always has points in normal play.
-		start_match(seat_count, 0)
+		_restart_match()
 		return
 	var previous_dealer: int = dealer_index
 	if active.size() == 1:
@@ -417,8 +491,23 @@ func _advance_offerer() -> void:
 	_resolve_showdown()
 
 
+## Requests still open this round for a seat (human or bot).
+func deal_requests_remaining(index: int) -> int:
+	if index < 0 or index >= players.size():
+		return 0
+	return maxi(0, MAX_DEAL_REQUESTS - players[index].deal_requests)
+
+
+## True when the human may make a new request, or change a refused one while
+## requests remain. After MAX_DEAL_REQUESTS the human must challenge or fold.
 func can_human_offer() -> bool:
-	return phase == PHASE_OFFERS and current_offerer == HUMAN_INDEX
+	if players.is_empty() or current_offerer != HUMAN_INDEX:
+		return false
+	if phase == PHASE_OFFERS:
+		return true
+	if phase == PHASE_CHALLENGE_DECISION:
+		return players[HUMAN_INDEX].deal_requests < MAX_DEAL_REQUESTS
+	return false
 
 
 func max_human_offer() -> int:
@@ -438,20 +527,24 @@ func human_request_offer(amount: int) -> bool:
 
 func _request_offer(offerer_index: int, amount: int) -> void:
 	var dealer_seat: Seat = players[dealer_index]
+	var offerer_seat: Seat = players[offerer_index]
 	var safe_amount: int = clampi(amount, 1, maxi(1, dealer_seat.bankroll))
+	offerer_seat.deal_requests += 1
+	offerer_seat.last_request_amount = safe_amount
 	pending_offer = {"offerer": offerer_index, "amount": safe_amount}
 	phase = PHASE_OFFER_RESPONSE
-	var offerer_name: String = players[offerer_index].name
+	var offerer_name: String = offerer_seat.name
+	var request_note: String = "request %d of %d" % [offerer_seat.deal_requests, MAX_DEAL_REQUESTS]
 	if offerer_index == HUMAN_INDEX:
-		_log("You ask %s for $%s to fold." % [dealer_seat.name, format_money(safe_amount)])
-		status_text = "You ask %s for $%s to fold. They are considering." % [dealer_seat.name, format_money(safe_amount)]
+		_log("You ask %s for $%s to fold (%s)." % [dealer_seat.name, format_money(safe_amount), request_note])
+		status_text = "You ask %s for $%s to fold (%s). They are considering." % [dealer_seat.name, format_money(safe_amount), request_note]
 	elif dealer_index == HUMAN_INDEX:
-		_log("%s asks you for $%s to fold." % [offerer_name, format_money(safe_amount)])
-		status_text = "%s asks you for $%s to fold. Accept the deal or refuse." % [offerer_name, format_money(safe_amount)]
+		_log("%s asks you for $%s to fold (%s)." % [offerer_name, format_money(safe_amount), request_note])
+		status_text = "%s asks you for $%s to fold (%s). Accept the deal or refuse." % [offerer_name, format_money(safe_amount), request_note]
 	else:
-		_log("%s asks %s for $%s to fold." % [offerer_name, dealer_seat.name, format_money(safe_amount)])
-		status_text = "%s asks %s for $%s to fold. %s is considering." % [
-			offerer_name, dealer_seat.name, format_money(safe_amount), dealer_seat.name
+		_log("%s asks %s for $%s to fold (%s)." % [offerer_name, dealer_seat.name, format_money(safe_amount), request_note])
+		status_text = "%s asks %s for $%s to fold (%s). %s is considering." % [
+			offerer_name, dealer_seat.name, format_money(safe_amount), request_note, dealer_seat.name
 		]
 	sfx_requested.emit("offer")
 	state_changed.emit()
@@ -496,26 +589,35 @@ func _respond_to_offer(accept: bool) -> void:
 		return
 
 	# Refused, or the dealer can no longer cover the amount at payment time.
+	# The offerer may change the price while requests remain; otherwise it
+	# must challenge or fold.
 	pending_offer = {}
 	phase = PHASE_CHALLENGE_DECISION
+	var offerer_remaining: int = deal_requests_remaining(offerer)
 	sfx_requested.emit("refuse")
 	if accept:
 		_log("%s can no longer cover $%s; the offer is off." % [dealer_seat.name, format_money(amount)])
-		status_text = "%s can no longer cover $%s, so the offer is off. %s must now challenge or fold." % [
-			dealer_seat.name, format_money(amount), offerer_seat.name
+		status_text = "%s can no longer cover $%s, so the offer is off. %s %s." % [
+			dealer_seat.name, format_money(amount), offerer_seat.name, _challenge_decision_tail(offerer_remaining)
 		]
 	elif dealer_index == HUMAN_INDEX:
 		_log("You refuse %s's offer." % offerer_seat.name)
-		status_text = "You refuse %s's offer. They must now challenge you or fold." % offerer_seat.name
+		status_text = "You refuse %s's offer. They %s." % [offerer_seat.name, _challenge_decision_tail(offerer_remaining)]
 	elif offerer == HUMAN_INDEX:
 		_log("%s refuses your $%s offer." % [dealer_seat.name, format_money(amount)])
-		status_text = "%s refuses your $%s offer. Challenge or fold." % [dealer_seat.name, format_money(amount)]
+		status_text = "%s refuses your $%s offer. You %s." % [dealer_seat.name, format_money(amount), _challenge_decision_tail(offerer_remaining)]
 	else:
 		_log("%s refuses %s's $%s offer." % [dealer_seat.name, offerer_seat.name, format_money(amount)])
-		status_text = "%s refuses %s's offer. %s must now challenge or fold." % [
-			dealer_seat.name, offerer_seat.name, offerer_seat.name
+		status_text = "%s refuses %s's $%s offer. %s %s." % [
+			dealer_seat.name, offerer_seat.name, format_money(amount), offerer_seat.name, _challenge_decision_tail(offerer_remaining)
 		]
 	state_changed.emit()
+
+
+func _challenge_decision_tail(offerer_remaining: int) -> String:
+	if offerer_remaining > 0:
+		return "can change the request (%d left), challenge, or fold" % offerer_remaining
+	return "must now challenge or fold"
 
 
 func _handle_dealer_bankrupt() -> void:
@@ -786,7 +888,7 @@ func _finish_round(round_winner: int, result: Dictionary) -> void:
 	last_round_winner = round_winner
 	result["round_winner"] = round_winner
 	last_showdown = result
-	var is_match_win: bool = round_winner >= 0 and players[round_winner].bankroll >= WIN_TARGET
+	var is_match_win: bool = round_winner >= 0 and players[round_winner].bankroll >= win_target
 	if is_match_win:
 		match_winner = round_winner
 		phase = PHASE_GAME_OVER
@@ -887,7 +989,13 @@ func advance_bot_action() -> bool:
 			_respond_to_offer(accept)
 			return true
 		PHASE_CHALLENGE_DECISION:
-			if BotBrain.decide_challenge(seat.hand, seat.profile, rng):
+			var dealer_seat: Seat = players[dealer_index]
+			var decision: Dictionary = BotBrain.decide_reoffer(
+				seat.hand, dealer_seat.bankroll, seat.last_request_amount, seat.profile, rng, deal_requests_remaining(idx)
+			)
+			if bool(decision.get("request", false)):
+				_request_offer(idx, int(decision.get("amount", 0)))
+			elif bool(decision.get("challenge", false)):
 				_challenge(idx)
 			else:
 				_fold(idx)

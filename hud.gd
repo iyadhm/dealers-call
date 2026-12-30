@@ -8,6 +8,18 @@ extends CanvasLayer
 ## look is mandatory; there is no clean-3D toggle here.
 
 signal settings_changed(settings: Dictionary)
+signal start_game_requested(profile: Dictionary)
+signal leave_to_menu_requested
+signal quit_requested
+signal map_changed(map_id: String)
+signal character_preview_requested(character_id: String)
+
+## Playable locations shown in the main menu's location picker.
+const MAP_INFO: Dictionary = {
+	"terrace": {"name": "Campus Terrace", "blurb": "Daytime campus courtyard: green turf, black cafe tables, the BAR container kiosk, palms and busy students all around."},
+	"observatory": {"name": "Observatory", "blurb": "After-hours card room: warm lamps, night windows, old furniture and quiet."},
+}
+const MAP_ORDER: Array[String] = ["terrace", "observatory"]
 
 const FONT_SMALL: Font = preload("res://assets/ui/pixel_font_small.fnt")
 const FONT_BIG: Font = preload("res://assets/ui/pixel_font_big.fnt")
@@ -27,6 +39,18 @@ const C_WOOD_HI := Color("7a5636")
 const C_WOOD_LO := Color("3a2718")
 const C_SHADOW := Color(0.0, 0.0, 0.0, 0.55)
 const DELTA_DISPLAY_MS := 2800
+## Winning prize choices in the main menu ($1M to $100M). The default is
+## $10,000,000, the classic win target.
+const PRIZE_CHOICES: Array[int] = [1000000, 5000000, 10000000, 25000000, 100000000]
+
+## Step tracker entries shown in the top bar (short names).
+const STEP_ORDER: Array[String] = ["deal", "dealer", "deals", "showdown"]
+const STEP_LABELS: Dictionary = {
+	"deal": "DEAL",
+	"dealer": "DEALER",
+	"deals": "DEALS",
+	"showdown": "SHOWDOWN",
+}
 
 var _controller: GameController = null
 var _looking: bool = false
@@ -34,20 +58,27 @@ var _cinematic_mode: bool = false
 var _busy: bool = false
 var _busy_message: String = ""
 
+var _ui_root: Control
 var _reticle: Label
 var _look_hint: Label
 var _round_label: Label
 var _dealer_label: Label
 var _phase_badge: Label
 var _status_label: Label
+var _match_point_label: Label
+var _step_labels: Dictionary = {}
 var _chips_row: HBoxContainer
 var _top_panel: PanelContainer
 var _menu_button: Button
+var _log_button: Button
 var _log_panel: PanelContainer
 var _log_label: RichTextLabel
+var _log_open: bool = false
 var _result_panel: PanelContainer
 var _result_title: Label
-var _result_body: RichTextLabel
+var _result_headline: Label
+var _result_table: VBoxContainer
+var _prompt_label: Label
 var _hand_label: Label
 var _action_panel: PanelContainer
 var _buttons_row: HBoxContainer
@@ -74,6 +105,32 @@ var _invert_check: CheckButton
 var _reduce_check: CheckButton
 var _mute_check: CheckButton
 var _volume_slider: HSlider
+var _room_slider: HSlider
+var _hud_scale_option: OptionButton
+var _hud_scale: float = 1.0
+var _help_overlay: Control
+var _win_overlay: Control
+var _win_title: Label
+var _win_prize_label: Label
+var _win_detail_label: Label
+var _win_rows: VBoxContainer
+
+# Main menu (front screen): player name, character picker and table size.
+var _gameplay_root: Control
+var _main_menu_overlay: Control
+var _map_buttons: Dictionary = {}
+var _map_preview_label: Label
+var _map_id: String = "terrace"
+var _name_edit: LineEdit
+var _main_seat_option: OptionButton
+var _prize_option: OptionButton
+var _win_target: int = GameController.WIN_TARGET
+var _char_grid: GridContainer
+var _char_buttons: Dictionary = {}
+var _char_preview: Label
+var _char_swatch: ColorRect
+var _player_character: String = GameController.DEFAULT_HUMAN_CHARACTER
+var _player_name: String = "Player"
 
 var _world_markers_root: Control
 var _bot_marker_pool: Array[Dictionary] = []
@@ -94,6 +151,10 @@ func _ready() -> void:
 	_delta_timer.timeout.connect(_prune_expired_deltas)
 	add_child(_delta_timer)
 	_build_ui()
+	var vp: Viewport = get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_apply_ui_scale):
+		vp.size_changed.connect(_apply_ui_scale)
+	_apply_ui_scale()
 	refresh()
 
 
@@ -146,14 +207,80 @@ func is_menu_open() -> bool:
 	return _menu_overlay != null and _menu_overlay.visible
 
 
+func is_main_menu_open() -> bool:
+	return _main_menu_overlay != null and _main_menu_overlay.visible
+
+
 func close_menu() -> void:
+	if _help_overlay != null:
+		_help_overlay.visible = false
 	if is_menu_open():
 		_set_menu_visible(false)
 
 
+## Scales the whole HUD (100% / 125% / 150%) for small screens. The layout is
+## drawn at the normal size and then scaled up, so the pixel fonts stay crisp.
+func set_hud_scale(value: float) -> void:
+	_hud_scale = clampf(value, 1.0, 1.5)
+	if _hud_scale_option != null:
+		var index: int = 0
+		if _hud_scale >= 1.45:
+			index = 2
+		elif _hud_scale >= 1.2:
+			index = 1
+		_hud_scale_option.select(index)
+	_apply_ui_scale()
+
+
+func get_hud_scale() -> float:
+	return _hud_scale
+
+
+## Sets the winning prize: a round winner needs this bankroll to take the
+## match. Keeps the controller and the main-menu picker in sync.
+func set_win_target(value: int) -> void:
+	_win_target = maxi(1, value)
+	if _controller != null:
+		_controller.set_win_target(_win_target)
+	if _prize_option != null:
+		var target_index: int = -1
+		for i in range(_prize_option.item_count):
+			if _prize_option.get_item_id(i) == _win_target:
+				target_index = i
+				break
+		if target_index < 0:
+			_prize_option.add_item("$%s" % GameController.format_money(_win_target), _win_target)
+			target_index = _prize_option.item_count - 1
+		_prize_option.select(target_index)
+
+
+func get_win_target() -> int:
+	return _win_target
+
+
+func _on_prize_selected(index: int) -> void:
+	if _prize_option == null:
+		return
+	set_win_target(int(_prize_option.get_item_id(index)))
+	settings_changed.emit(get_settings())
+	refresh()
+
+
+func _apply_ui_scale() -> void:
+	if _ui_root == null:
+		return
+	var vp: Viewport = get_viewport()
+	if vp == null:
+		return
+	var view_size: Vector2 = vp.get_visible_rect().size
+	_ui_root.scale = Vector2(_hud_scale, _hud_scale)
+	_ui_root.position = Vector2.ZERO
+	_ui_root.size = view_size / _hud_scale
+
+
 func _update_reticle_and_hint() -> void:
 	if _reticle != null:
-		_reticle.visible = _looking and not _cinematic_mode
+		_reticle.visible = _looking and not _cinematic_mode and not is_main_menu_open()
 	if _look_hint != null:
 		if _cinematic_mode:
 			_look_hint.text = "SHOWDOWN VIEW"
@@ -308,6 +435,54 @@ func _check_texture(key: String, is_on: bool) -> ImageTexture:
 				img.set_pixel(s - 1 - i, i + t, mark)
 	var tex := ImageTexture.create_from_image(img)
 	_tex_cache[key] = tex
+	return tex
+
+
+## Small 14x14 pixel portrait for a character picker card, built from the
+## character's accent, skin, hair and top colors.
+func _portrait_texture(info: Dictionary, key: String) -> ImageTexture:
+	var cache_key := "portrait_" + key
+	if _tex_cache.has(cache_key):
+		return _tex_cache[cache_key]
+	var accent := Color(str(info.get("accent", "4f9fe0")))
+	var skin := Color(str(info.get("skin", "d8b28c")))
+	var hair := Color(str(info.get("hair", "2a1e18")))
+	var top := Color(str(info.get("top", "8a8f96")))
+	var bg := accent.darkened(0.62)
+	var edge := accent.darkened(0.25)
+	var eye := Color("1b1416")
+	var mouth := Color("7c4a3a")
+	var px := 2
+	var cells := 14
+	var img := Image.create_empty(cells * px, cells * px, false, Image.FORMAT_RGBA8)
+	img.fill(bg)
+	var fill_rect := func(x0: int, y0: int, w: int, h: int, col: Color) -> void:
+		for yy in range(y0, y0 + h):
+			for xx in range(x0, x0 + w):
+				if xx < 0 or yy < 0 or xx >= cells or yy >= cells:
+					continue
+				for sy in range(px):
+					for sx in range(px):
+						img.set_pixel(xx * px + sx, yy * px + sy, col)
+	# Frame edge.
+	fill_rect.call(0, 0, cells, 1, edge)
+	fill_rect.call(0, cells - 1, cells, 1, edge)
+	fill_rect.call(0, 0, 1, cells, edge)
+	fill_rect.call(cells - 1, 0, 1, cells, edge)
+	# Hair behind the head, shoulders, neck, face, hair top and fringe, eyes.
+	fill_rect.call(3, 3, 8, 7, hair)
+	fill_rect.call(2, 11, 10, 3, top)
+	fill_rect.call(5, 10, 4, 1, skin)
+	fill_rect.call(4, 5, 6, 5, skin)
+	fill_rect.call(3, 2, 8, 2, hair)
+	fill_rect.call(3, 4, 1, 3, hair)
+	fill_rect.call(10, 4, 1, 3, hair)
+	fill_rect.call(4, 4, 6, 1, hair)
+	fill_rect.call(5, 6, 1, 1, eye)
+	fill_rect.call(8, 6, 1, 1, eye)
+	fill_rect.call(6, 8, 2, 1, mouth)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[cache_key] = tex
 	return tex
 
 
@@ -546,9 +721,12 @@ func _build_ui() -> void:
 	var root := Control.new()
 	root.name = "HUDRoot"
 	root.theme = _theme
-	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	root.position = Vector2.ZERO
+	root.size = get_viewport().get_visible_rect().size
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+	_ui_root = root
 
 	_reticle = Label.new()
 	_reticle.text = "+"
@@ -572,11 +750,21 @@ func _build_ui() -> void:
 	root.add_child(_reticle)
 
 	_build_world_markers_layer(root)
-	_build_top_strip(root)
-	_build_log_panel(root)
-	_build_result_panel(root)
-	_build_action_panel(root)
+	# In-game HUD panels live in one group so the main menu can hide them all.
+	_gameplay_root = Control.new()
+	_gameplay_root.name = "GameplayHUD"
+	_gameplay_root.theme = _theme
+	_gameplay_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_gameplay_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_gameplay_root)
+	_build_top_strip(_gameplay_root)
+	_build_log_panel(_gameplay_root)
+	_build_result_panel(_gameplay_root)
+	_build_action_panel(_gameplay_root)
+	_build_main_menu(root)
+	_build_win_screen(root)
 	_build_menu(root)
+	_build_help(root)
 	set_looking(false)
 
 
@@ -647,7 +835,7 @@ func _build_world_markers_layer(root: Control) -> void:
 func update_world_overlays(bot_markers: Array, showdown_markers: Array) -> void:
 	if _world_markers_root == null:
 		return
-	var menu_open: bool = is_menu_open()
+	var menu_open: bool = is_menu_open() or is_main_menu_open()
 	_world_markers_root.visible = not menu_open
 	if menu_open:
 		return
@@ -753,21 +941,30 @@ func _build_top_strip(root: Control) -> void:
 	top_box.add_theme_constant_override("separation", 3)
 	top_panel.add_child(top_box)
 
+	# Top row: round, dealer and the four-step tracker. The game title stays
+	# on the main menu so this row has room to breathe.
 	var title_row := HBoxContainer.new()
-	title_row.add_theme_constant_override("separation", 14)
+	title_row.add_theme_constant_override("separation", 12)
 	top_box.add_child(title_row)
 
-	var title := _label("DEALER'S CALL", FS_BIG, C_BRASS, true)
-	title_row.add_child(title)
-	_round_label = _label("ROUND 0", FS_SMALL, C_CREAM)
+	_round_label = _label("ROUND 0", FS_BIG, C_BRASS, true)
 	_round_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title_row.add_child(_round_label)
 	_dealer_label = _label("DEALER: -", FS_SMALL, C_CREAM)
 	_dealer_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title_row.add_child(_dealer_label)
-	_phase_badge = _label("", FS_SMALL, C_BRASS)
-	_phase_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	title_row.add_child(_phase_badge)
+
+	_step_labels.clear()
+	for step_index in range(STEP_ORDER.size()):
+		var step_key: String = STEP_ORDER[step_index]
+		if step_index > 0:
+			var sep := _label(">", FS_SMALL, C_MUTED)
+			sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			title_row.add_child(sep)
+		var step_lbl := _label(str(STEP_LABELS[step_key]), FS_SMALL, C_MUTED)
+		step_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		title_row.add_child(step_lbl)
+		_step_labels[step_key] = step_lbl
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -777,6 +974,11 @@ func _build_top_strip(root: Control) -> void:
 	_look_hint = _label("ESC  free cursor", FS_SMALL, C_MUTED)
 	_look_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title_row.add_child(_look_hint)
+	_log_button = _button("Log", FS_SMALL, true)
+	_log_button.name = "LogButton"
+	_log_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_log_button.pressed.connect(_toggle_log)
+	title_row.add_child(_log_button)
 	_menu_button = _button("Menu", FS_SMALL)
 	_menu_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_menu_button.pressed.connect(_toggle_menu)
@@ -790,34 +992,44 @@ func _build_top_strip(root: Control) -> void:
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	top_box.add_child(_status_label)
 
+	# Match point callout: shown when a seat is one win away from the target.
+	_match_point_label = _label("", FS_SMALL, C_BRASS, true)
+	_match_point_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_match_point_label.visible = false
+	top_box.add_child(_match_point_label)
+
 
 func _build_log_panel(root: Control) -> void:
-	# Compact corner panel: narrow, and only the last two table events.
-	_log_panel = _panel(Color(0.04, 0.072, 0.088, 0.80), Color(0.72, 0.55, 0.32, 0.55), 9.0, 5.0)
+	# Optional history panel, opened by the Log button in the top bar. It never
+	# shows by itself, so the table stays clear. It holds the last ten events.
+	_log_panel = _panel(Color(0.04, 0.072, 0.088, 0.93), Color(0.72, 0.55, 0.32, 0.75), 10.0, 6.0)
 	_log_panel.anchor_left = 0.0
 	_log_panel.anchor_top = 0.0
 	_log_panel.anchor_right = 0.0
 	_log_panel.anchor_bottom = 0.0
 	_log_panel.offset_left = 12.0
 	_log_panel.offset_top = 178.0
-	_log_panel.offset_right = 244.0
+	_log_panel.offset_right = 382.0
 	_log_panel.offset_bottom = 178.0
 	_log_panel.grow_vertical = Control.GROW_DIRECTION_END
 	_log_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_log_panel.visible = false
 	root.add_child(_log_panel)
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 2)
 	_log_panel.add_child(box)
-	box.add_child(_label("TABLE TALK", FS_SMALL, C_BRASS))
+	box.add_child(_label("TABLE TALK  |  LAST 10 EVENTS", FS_SMALL, C_BRASS))
 	_log_label = _rich_text()
-	_log_label.custom_minimum_size.x = 204.0
+	_log_label.custom_minimum_size.x = 344.0
 	box.add_child(_log_label)
 
 
 func _build_result_panel(root: Control) -> void:
 	# Top-right, under the top strip: keeps the bottom-right free for showdown
-	# verdict labels and the bottom-center free for the action panel.
+	# verdict labels and the bottom-center free for the action panel. Shows a
+	# short headline plus a small two-column table (seat / hand / result /
+	# change) instead of a wall of text.
 	_result_panel = _panel(C_PANEL, C_BRASS, 14.0, 10.0)
 	_result_panel.anchor_left = 1.0
 	_result_panel.anchor_top = 0.0
@@ -833,14 +1045,19 @@ func _build_result_panel(root: Control) -> void:
 	root.add_child(_result_panel)
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 5)
 	_result_panel.add_child(box)
 	_result_title = _label("ROUND RESULT", FS_SMALL, C_BRASS)
 	_result_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_result_title)
-	_result_body = _rich_text()
-	_result_body.custom_minimum_size.x = 396.0
-	box.add_child(_result_body)
+	_result_headline = _label("", FS_SMALL, C_CREAM, true)
+	_result_headline.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_result_headline.custom_minimum_size.x = 396.0
+	box.add_child(_result_headline)
+	_result_table = VBoxContainer.new()
+	_result_table.name = "ResultTable"
+	_result_table.add_theme_constant_override("separation", 4)
+	box.add_child(_result_table)
 
 
 func _build_action_panel(root: Control) -> void:
@@ -860,6 +1077,14 @@ func _build_action_panel(root: Control) -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 5)
 	_action_panel.add_child(box)
+
+	_prompt_label = _label("", FS_SMALL, C_BRASS, true)
+	_prompt_label.name = "PromptLabel"
+	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_prompt_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_prompt_label.custom_minimum_size.x = 560.0
+	_prompt_label.visible = false
+	box.add_child(_prompt_label)
 
 	_hand_label = _label("", FS_SMALL, C_CREAM, true)
 	_hand_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -925,10 +1150,44 @@ func _build_action_panel(root: Control) -> void:
 	_waiting_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_waiting_label.visible = false
 	_buttons_row.add_child(_waiting_label)
+	_apply_action_button_kinds()
 
 
 func btn_outline_color() -> Color:
 	return Color("1b120b")
+
+
+## One color, one meaning on every action button: green = make or take a
+## deal, gold = main turn action, red = give up (fold / go Out), grey = pass.
+func _apply_button_kind(button: Button, kind: String) -> void:
+	if button == null:
+		return
+	var palettes: Dictionary = {
+		"green": [Color("1d4739"), Color("215140"), Color("4f9a7c"), Color("0f2a23"), Color("2a644f"), Color("2f7059"), Color("7cc7a6"), Color("143a2e"), Color("143528"), Color("173b2d"), Color("0c2019"), Color("3d7c62")],
+		"gold": [Color("5c4218"), Color("684b1c"), Color("d9a94e"), Color("33230c"), Color("735520"), Color("806025"), Color("f2cf7a"), Color("3f2b10"), Color("452f10"), Color("4d3513"), Color("2a1c08"), Color("b98a3a")],
+		"red": [Color("5a2820"), Color("652e25"), Color("c9705c"), Color("30140f"), Color("72342a"), Color("7d3a2f"), Color("f0a08c"), Color("3d1912"), Color("441d16"), Color("4c2119"), Color("2a110c"), Color("a85a48")],
+		"grey": [Color("26343a"), Color("2b3b41"), Color("5a7a80"), Color("141d20"), Color("33454c"), Color("3a4e56"), Color("8fb3b9"), Color("1b282c"), Color("1d2b30"), Color("223238"), Color("101a1d"), Color("4d6c72")],
+	}
+	if not palettes.has(kind):
+		return
+	var p: Array = palettes[kind]
+	var outline := btn_outline_color()
+	button.add_theme_stylebox_override("normal", _make_stylebox(_button_texture("btn_%s_n" % kind, p[0], p[1], p[2], p[3], outline), 6, 14.0, 9.0))
+	button.add_theme_stylebox_override("hover", _make_stylebox(_button_texture("btn_%s_h" % kind, p[4], p[5], p[6], p[7], outline), 6, 14.0, 9.0))
+	button.add_theme_stylebox_override("pressed", _make_stylebox(_button_texture("btn_%s_p" % kind, p[8], p[9], p[10], p[11], outline), 6, 14.0, 9.0))
+
+
+func _apply_action_button_kinds() -> void:
+	_apply_button_kind(_btn_request, "green")
+	_apply_button_kind(_btn_accept, "green")
+	_apply_button_kind(_btn_take, "green")
+	_apply_button_kind(_btn_challenge, "gold")
+	_apply_button_kind(_btn_double, "gold")
+	_apply_button_kind(_btn_next, "gold")
+	_apply_button_kind(_btn_out, "red")
+	_apply_button_kind(_btn_fold, "red")
+	_apply_button_kind(_btn_takeover_fold, "red")
+	_apply_button_kind(_btn_refuse, "grey")
 
 
 func _add_action_button(text: String, callback: Callable, highlight: bool) -> Button:
@@ -936,6 +1195,330 @@ func _add_action_button(text: String, callback: Callable, highlight: bool) -> Bu
 	btn.pressed.connect(callback)
 	_buttons_row.add_child(btn)
 	return btn
+
+
+# ---------------------------------------------------------------------------
+# Main menu (front screen with profile and character picker)
+# ---------------------------------------------------------------------------
+
+func _build_main_menu(root: Control) -> void:
+	_main_menu_overlay = Control.new()
+	_main_menu_overlay.name = "MainMenuOverlay"
+	_main_menu_overlay.theme = _theme
+	_main_menu_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_main_menu_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_main_menu_overlay.visible = false
+	root.add_child(_main_menu_overlay)
+
+	# Light dim only: the selected map and the chosen character stay visible in
+	# the 3D scene on the right side of the screen.
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.055, 0.36)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_main_menu_overlay.add_child(dim)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 26)
+	margin.add_theme_constant_override("margin_top", 16)
+	margin.add_theme_constant_override("margin_right", 26)
+	margin.add_theme_constant_override("margin_bottom", 16)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_main_menu_overlay.add_child(margin)
+
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(row)
+
+	var panel := _panel(Color(0.035, 0.065, 0.08, 0.95), C_BRASS, 26.0, 14.0)
+	panel.name = "MainMenuPanel"
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	panel.custom_minimum_size.x = 704.0
+	row.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 7)
+	panel.add_child(box)
+
+	# Big game title with a drop shadow and a thin brass rule under it.
+	var title := _label("DEALER'S CALL", FS_BIG, C_BRASS, true)
+	title.name = "GameTitle"
+	title.add_theme_font_size_override("font_size", 52)
+	title.add_theme_constant_override("shadow_offset_x", 3)
+	title.add_theme_constant_override("shadow_offset_y", 3)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var subtitle := _label("NERVE  *  CARDS  *  MONEY", FS_SMALL, C_MUTED)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(subtitle)
+	box.add_child(_menu_divider())
+
+	# Player name.
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 10)
+	box.add_child(name_row)
+	var name_label := _label("YOUR NAME", FS_SMALL, C_CREAM)
+	name_label.custom_minimum_size.x = 130.0
+	name_row.add_child(name_label)
+	_name_edit = LineEdit.new()
+	_name_edit.name = "NameEdit"
+	_name_edit.max_length = 14
+	_name_edit.placeholder_text = "Your name"
+	_name_edit.text = _player_name
+	_name_edit.custom_minimum_size.x = 300.0
+	_name_edit.caret_blink = true
+	_name_edit.text_changed.connect(_on_name_changed)
+	_name_edit.text_submitted.connect(_on_name_submitted)
+	name_row.add_child(_name_edit)
+
+	# Character picker.
+	box.add_child(_label("CHOOSE YOUR CHARACTER", FS_SMALL, C_BRASS))
+	_char_grid = GridContainer.new()
+	_char_grid.name = "CharacterGrid"
+	_char_grid.columns = 4
+	_char_grid.add_theme_constant_override("h_separation", 6)
+	_char_grid.add_theme_constant_override("v_separation", 6)
+	box.add_child(_char_grid)
+	_char_buttons.clear()
+	for info in GameController.BOT_ROSTER:
+		var char_id: String = str(info["id"])
+		var btn := _button(str(info["name"]), FS_SMALL, true)
+		btn.name = "Character_%s" % char_id
+		btn.custom_minimum_size.x = 148.0
+		btn.icon = _portrait_texture(info, char_id)
+		btn.add_theme_constant_override("icon_max_width", 26)
+		btn.add_theme_constant_override("h_separation", 6)
+		btn.pressed.connect(_on_character_pressed.bind(char_id))
+		_char_grid.add_child(btn)
+		_char_buttons[char_id] = btn
+
+	var preview_row := HBoxContainer.new()
+	preview_row.add_theme_constant_override("separation", 8)
+	box.add_child(preview_row)
+	var swatch_frame := _flat_plate(Color("0a1418"), C_BORDER, 3.0, 3.0)
+	preview_row.add_child(swatch_frame)
+	_char_swatch = ColorRect.new()
+	_char_swatch.name = "CharacterSwatch"
+	_char_swatch.custom_minimum_size = Vector2(22.0, 22.0)
+	_char_swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	swatch_frame.add_child(_char_swatch)
+	_char_preview = _label("", FS_SMALL, C_CREAM)
+	_char_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_char_preview.custom_minimum_size.x = 560.0
+	preview_row.add_child(_char_preview)
+
+	box.add_child(_menu_divider())
+
+	# Match setup: location (swaps the 3D scene behind the menu) and table size.
+	box.add_child(_label("MATCH SETUP  |  LOCATION", FS_SMALL, C_BRASS))
+	var map_row := HBoxContainer.new()
+	map_row.name = "MapRow"
+	map_row.add_theme_constant_override("separation", 6)
+	box.add_child(map_row)
+	_map_buttons.clear()
+	for map_key in MAP_ORDER:
+		var map_btn := _button(str(MAP_INFO[map_key]["name"]), FS_SMALL, true)
+		map_btn.name = "Map_%s" % map_key
+		map_btn.custom_minimum_size.x = 200.0
+		map_btn.pressed.connect(_on_map_pressed.bind(map_key))
+		map_row.add_child(map_btn)
+		_map_buttons[map_key] = map_btn
+	_map_preview_label = _label("", FS_SMALL, C_MUTED)
+	_map_preview_label.name = "MapBlurb"
+	_map_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_map_preview_label.custom_minimum_size.x = 640.0
+	box.add_child(_map_preview_label)
+
+	# Winning prize: the bankroll a round winner needs to take the match.
+	var prize_row := HBoxContainer.new()
+	prize_row.name = "PrizeRow"
+	prize_row.add_theme_constant_override("separation", 10)
+	box.add_child(prize_row)
+	var prize_label := _label("Winning prize", FS_SMALL, C_CREAM)
+	prize_label.custom_minimum_size.x = 130.0
+	prize_row.add_child(prize_label)
+	_prize_option = OptionButton.new()
+	_prize_option.name = "PrizeOption"
+	for amount in PRIZE_CHOICES:
+		_prize_option.add_item("$%s" % GameController.format_money(amount), amount)
+	_prize_option.select(2)
+	_prize_option.custom_minimum_size.x = 200.0
+	_prize_option.item_selected.connect(_on_prize_selected)
+	prize_row.add_child(_prize_option)
+
+	box.add_child(_menu_divider())
+
+	# Play row: table size + Play.
+	var play_row := HBoxContainer.new()
+	play_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	play_row.add_theme_constant_override("separation", 10)
+	box.add_child(play_row)
+	var seats_label := _label("Table size", FS_SMALL, C_CREAM)
+	seats_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	play_row.add_child(seats_label)
+	_main_seat_option = OptionButton.new()
+	_main_seat_option.name = "SeatOption"
+	for count in range(GameController.MIN_SEATS, GameController.MAX_SEATS + 1):
+		_main_seat_option.add_item("%d players" % count, count)
+	_main_seat_option.select(1)
+	_main_seat_option.custom_minimum_size.x = 168.0
+	play_row.add_child(_main_seat_option)
+	var play_btn := _button("Play", FS_BIG, false)
+	play_btn.name = "PlayButton"
+	play_btn.pressed.connect(_on_play_pressed)
+	play_row.add_child(play_btn)
+
+	var extra_row := HBoxContainer.new()
+	extra_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	extra_row.add_theme_constant_override("separation", 10)
+	box.add_child(extra_row)
+	var how_btn := _button("How to Play", FS_SMALL, true)
+	how_btn.name = "MainHowToPlayButton"
+	how_btn.pressed.connect(_on_help_pressed)
+	extra_row.add_child(how_btn)
+	var options_btn := _button("Options", FS_SMALL, true)
+	options_btn.name = "MainOptionsButton"
+	options_btn.pressed.connect(_on_main_options_pressed)
+	extra_row.add_child(options_btn)
+	var quit_btn := _button("Quit", FS_SMALL, true)
+	quit_btn.name = "QuitButton"
+	quit_btn.pressed.connect(func() -> void: quit_requested.emit())
+	extra_row.add_child(quit_btn)
+
+	_refresh_character_ui()
+
+
+func _menu_divider() -> ColorRect:
+	var divider := ColorRect.new()
+	divider.color = Color(0.72, 0.55, 0.32, 0.45)
+	divider.custom_minimum_size = Vector2(0.0, 2.0)
+	return divider
+
+
+func _on_map_pressed(map_id: String) -> void:
+	if not MAP_INFO.has(map_id):
+		return
+	_map_id = map_id
+	_refresh_map_ui()
+	map_changed.emit(_map_id)
+
+
+func _refresh_map_ui() -> void:
+	for map_key in _map_buttons.keys():
+		var btn: Button = _map_buttons[map_key]
+		var selected: bool = str(map_key) == _map_id
+		var map_name: String = str(MAP_INFO[str(map_key)]["name"])
+		btn.text = ("> %s <" % map_name) if selected else map_name
+		btn.add_theme_color_override("font_color", C_BRASS if selected else C_CREAM)
+		btn.add_theme_color_override("font_hover_color", Color("fff6dc"))
+		btn.add_theme_color_override("font_pressed_color", C_BRASS)
+	if _map_preview_label != null:
+		var info: Dictionary = MAP_INFO.get(_map_id, MAP_INFO["terrace"])
+		_map_preview_label.text = "%s — %s" % [str(info["name"]).to_upper(), str(info["blurb"])]
+
+
+func _refresh_character_ui() -> void:
+	_refresh_map_ui()
+	var info: Dictionary = GameController.character_info_or_default(_player_character)
+	for char_id in _char_buttons.keys():
+		var btn: Button = _char_buttons[char_id]
+		var selected: bool = str(char_id) == _player_character
+		var char_name: String = str(GameController.character_info_or_default(str(char_id))["name"])
+		btn.text = ("> %s <" % char_name) if selected else char_name
+		btn.add_theme_color_override("font_color", C_BRASS if selected else C_CREAM)
+		btn.add_theme_color_override("font_hover_color", Color("fff6dc"))
+		btn.add_theme_color_override("font_pressed_color", C_BRASS)
+	if _char_swatch != null:
+		_char_swatch.color = Color(str(info["accent"]))
+	if _char_preview != null:
+		_char_preview.text = "%s — %s" % [str(info["name"]).to_upper(), str(info["blurb"])]
+
+
+func _on_character_pressed(char_id: String) -> void:
+	_player_character = char_id
+	_refresh_character_ui()
+	if is_main_menu_open():
+		character_preview_requested.emit(_player_character)
+
+
+func _on_name_changed(new_text: String) -> void:
+	_player_name = new_text
+
+
+func _on_name_submitted(new_text: String) -> void:
+	_player_name = new_text.strip_edges()
+	if _player_name == "":
+		_player_name = "Player"
+	if _name_edit != null:
+		_name_edit.text = _player_name
+		_name_edit.release_focus()
+
+
+func _on_play_pressed() -> void:
+	# Typed name counts even without pressing Enter first.
+	if _name_edit != null:
+		_on_name_submitted(_name_edit.text)
+		_name_edit.release_focus()
+	var profile: Dictionary = get_profile()
+	_set_main_menu_visible(false)
+	start_game_requested.emit(profile)
+
+
+func _on_main_options_pressed() -> void:
+	if is_menu_open():
+		_set_menu_visible(false)
+	else:
+		_set_menu_visible(true)
+
+
+func _on_help_pressed() -> void:
+	if _help_overlay != null:
+		_help_overlay.visible = true
+	refresh()
+
+
+func _on_close_help_pressed() -> void:
+	if _help_overlay != null:
+		_help_overlay.visible = false
+	refresh()
+
+
+func show_main_menu() -> void:
+	_set_main_menu_visible(true)
+
+
+func _set_main_menu_visible(show_menu: bool) -> void:
+	if show_menu and _help_overlay != null:
+		_help_overlay.visible = false
+	if show_menu and _win_overlay != null:
+		_win_overlay.visible = false
+	_main_menu_overlay.visible = show_menu
+	if _gameplay_root != null:
+		_gameplay_root.visible = not show_menu
+	if _world_markers_root != null and show_menu:
+		_world_markers_root.visible = false
+	if _delta_timer != null and show_menu:
+		_delta_timer.stop()
+	if show_menu:
+		if is_menu_open():
+			_set_menu_visible(false)
+		if _name_edit != null and _player_name != "":
+			_name_edit.text = _player_name
+		_refresh_character_ui()
+	_update_reticle_and_hint()
+	refresh()
+
+
+## What the main menu's Play button sends: clean name and chosen character.
+func get_profile() -> Dictionary:
+	var clean_name: String = _player_name.strip_edges()
+	if clean_name == "":
+		clean_name = "Player"
+	var seats: int = 4
+	if _main_seat_option != null:
+		seats = _main_seat_option.get_selected_id()
+	return {"name": clean_name, "character": _player_character, "seats": seats, "map": _map_id, "win_target": _win_target}
 
 
 func _build_menu(root: Control) -> void:
@@ -980,6 +1563,10 @@ func _build_menu(root: Control) -> void:
 	var start_btn := _button("Start New Match", FS_SMALL)
 	start_btn.pressed.connect(_on_start_new_match)
 	match_row.add_child(start_btn)
+	var main_menu_btn := _button("Main Menu", FS_SMALL)
+	main_menu_btn.name = "LeaveToMainMenuButton"
+	main_menu_btn.pressed.connect(_on_leave_to_main_menu_pressed)
+	match_row.add_child(main_menu_btn)
 
 	var sens_row := HBoxContainer.new()
 	sens_row.add_theme_constant_override("separation", 10)
@@ -1013,6 +1600,37 @@ func _build_menu(root: Control) -> void:
 	_volume_slider.value_changed.connect(_on_setting_changed)
 	vol_row.add_child(_volume_slider)
 
+	var room_row := HBoxContainer.new()
+	room_row.add_theme_constant_override("separation", 10)
+	box.add_child(room_row)
+	var room_label := _label("Room sound (ambience + music)", FS_SMALL, C_CREAM)
+	room_label.custom_minimum_size.x = 220.0
+	room_row.add_child(room_label)
+	_room_slider = HSlider.new()
+	_room_slider.min_value = 0.0
+	_room_slider.max_value = 1.0
+	_room_slider.step = 0.05
+	_room_slider.value = 0.6
+	_room_slider.custom_minimum_size.x = 300.0
+	_room_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_room_slider.value_changed.connect(_on_setting_changed)
+	room_row.add_child(_room_slider)
+
+	var scale_row := HBoxContainer.new()
+	scale_row.add_theme_constant_override("separation", 10)
+	box.add_child(scale_row)
+	var scale_label := _label("HUD size", FS_SMALL, C_CREAM)
+	scale_label.custom_minimum_size.x = 220.0
+	scale_row.add_child(scale_label)
+	_hud_scale_option = OptionButton.new()
+	_hud_scale_option.name = "HudScaleOption"
+	for item in [["100%", 100], ["125%", 125], ["150%", 150]]:
+		_hud_scale_option.add_item(str(item[0]), int(item[1]))
+	_hud_scale_option.select(0)
+	_hud_scale_option.custom_minimum_size.x = 168.0
+	_hud_scale_option.item_selected.connect(_on_hud_scale_selected)
+	scale_row.add_child(_hud_scale_option)
+
 	_invert_check = CheckButton.new()
 	_invert_check.text = "Invert Y (vertical look)"
 	_invert_check.focus_mode = Control.FOCUS_NONE
@@ -1036,35 +1654,232 @@ func _build_menu(root: Control) -> void:
 	divider.custom_minimum_size = Vector2(0.0, 2.0)
 	box.add_child(divider)
 
-	box.add_child(_label("HOW TO PLAY", FS_SMALL, C_BRASS))
-	var rules_text := (
-		"• 20-card deck (4 each of A > K > Q > J > 10). Hands: 4 of a Kind > 3 of a Kind > Two Pairs > One Pair > High Card.\n"
-		+ "• Dealer chooses Double (once/round) or Out (others may Take Dealer or Fold).\n"
-		+ "• Players may Request Deal (ask the dealer to pay them to fold); refused offers must Challenge or Fold.\n"
-		+ "• Showdown: winners double, losers halve (losing dealer halves once). First to $10,000,000 + a round win wins."
-	)
-	var rules_label := _label(rules_text, FS_SMALL, C_CREAM)
-	rules_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	rules_label.custom_minimum_size.x = 900.0
-	box.add_child(rules_label)
-
-	box.add_child(_label("CONTROLS", FS_SMALL, C_BRASS))
-	var controls_text := (
-		"Free cursor: click buttons.  Esc: look around / free cursor / close menu.\n"
-		+ "Hold Right Mouse while looking: lean in.\n"
-		+ "D Double   O Out   T Take Dealer   A Request Deal   C Challenge   F Fold   Y Accept   N Refuse   Enter Next"
-	)
-	var controls_label := _label(controls_text, FS_SMALL, C_MUTED)
-	controls_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	controls_label.custom_minimum_size.x = 900.0
-	box.add_child(controls_label)
-
 	var close_row := HBoxContainer.new()
 	close_row.alignment = BoxContainer.ALIGNMENT_END
+	close_row.add_theme_constant_override("separation", 10)
 	box.add_child(close_row)
+	var help_btn := _button("How to Play", FS_SMALL, true)
+	help_btn.name = "MenuHelpButton"
+	help_btn.pressed.connect(_on_help_pressed)
+	close_row.add_child(help_btn)
 	var close_btn := _button("Close Menu", FS_SMALL)
 	close_btn.pressed.connect(_toggle_menu)
 	close_row.add_child(close_btn)
+
+
+## Separate How to Play page: four short steps, the hand order and the keys.
+func _build_help(root: Control) -> void:
+	_help_overlay = Control.new()
+	_help_overlay.name = "HelpOverlay"
+	_help_overlay.theme = _theme
+	_help_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_help_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_help_overlay.visible = false
+	root.add_child(_help_overlay)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.035, 0.05, 0.72)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_help_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_help_overlay.add_child(center)
+
+	var panel := _panel(C_PANEL, C_BRASS, 24.0, 16.0)
+	panel.name = "HelpPanel"
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 9)
+	panel.add_child(box)
+	var title := _label("HOW TO PLAY", FS_BIG, C_BRASS, true)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+
+	var steps: Array[String] = [
+		"1.  Read your hand. Each player gets 4 cards. Ace beats King, King beats Queen, Queen beats Joker, Joker beats 10.",
+		"2.  Dealer's call. The dealer doubles their money, or goes Out and passes the dealer role.",
+		"3.  Ask, challenge, or fold. Ask the dealer to pay you to fold (3 requests per round). Or challenge the dealer's hand. Or fold.",
+		"4.  Showdown. Winners double. Losers halve. First to the winning prize and a round win takes the match.",
+	]
+	for step_text in steps:
+		var step_lbl := _label(step_text, FS_SMALL, C_CREAM)
+		step_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		step_lbl.custom_minimum_size.x = 860.0
+		box.add_child(step_lbl)
+
+	box.add_child(_menu_divider())
+	var hands_lbl := _label("HAND RANKS, BEST TO WORST", FS_SMALL, C_BRASS)
+	box.add_child(hands_lbl)
+	var ranks_lbl := _label("Four of a Kind  >  Three of a Kind  >  Two Pairs  >  One Pair  >  High Card", FS_SMALL, C_CREAM)
+	box.add_child(ranks_lbl)
+	var cards_lbl := _label("CARD RANKS, BEST TO WORST", FS_SMALL, C_BRASS)
+	box.add_child(cards_lbl)
+	box.add_child(_label("Ace  >  King  >  Queen  >  Joker  >  10", FS_SMALL, C_CREAM))
+
+	box.add_child(_menu_divider())
+	var keys_lbl := _label("Keys on a computer: D Double | O Out | T Take Dealer | A Request | C Challenge | F Fold | Y Accept | N Refuse | Enter Next. Esc looks around or frees the cursor.", FS_SMALL, C_MUTED)
+	keys_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	keys_lbl.custom_minimum_size.x = 860.0
+	box.add_child(keys_lbl)
+
+	var close_row := HBoxContainer.new()
+	close_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(close_row)
+	var close_help := _button("Close", FS_SMALL, false)
+	close_help.name = "CloseHelpButton"
+	close_help.pressed.connect(_on_close_help_pressed)
+	close_row.add_child(close_help)
+
+
+# ---------------------------------------------------------------------------
+# Win screen (shown when a seat takes the match)
+# ---------------------------------------------------------------------------
+
+func _build_win_screen(root: Control) -> void:
+	_win_overlay = Control.new()
+	_win_overlay.name = "WinOverlay"
+	_win_overlay.theme = _theme
+	_win_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_win_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_win_overlay.visible = false
+	root.add_child(_win_overlay)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.035, 0.05, 0.66)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_win_overlay.add_child(center)
+
+	var panel := _panel(C_PANEL, C_BRASS, 28.0, 20.0)
+	panel.name = "WinPanel"
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	panel.add_child(box)
+
+	var kicker := _label("MATCH OVER", FS_SMALL, C_MUTED)
+	kicker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(kicker)
+	_win_title = _label("", FS_BIG, C_BRASS, true)
+	_win_title.name = "WinTitle"
+	_win_title.add_theme_font_size_override("font_size", 44)
+	_win_title.add_theme_constant_override("shadow_offset_x", 3)
+	_win_title.add_theme_constant_override("shadow_offset_y", 3)
+	_win_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_win_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_win_title.custom_minimum_size.x = 520.0
+	box.add_child(_win_title)
+	_win_prize_label = _label("", FS_BIG, C_CREAM, true)
+	_win_prize_label.name = "WinPrize"
+	_win_prize_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_win_prize_label)
+	_win_detail_label = _label("", FS_SMALL, C_CREAM)
+	_win_detail_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_win_detail_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_win_detail_label.custom_minimum_size.x = 520.0
+	box.add_child(_win_detail_label)
+	box.add_child(_menu_divider())
+	_win_rows = VBoxContainer.new()
+	_win_rows.name = "WinRows"
+	_win_rows.add_theme_constant_override("separation", 5)
+	_win_rows.custom_minimum_size.x = 520.0
+	box.add_child(_win_rows)
+	box.add_child(_menu_divider())
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 12)
+	box.add_child(btn_row)
+	var again_btn := _button("Play Again (Enter)", FS_SMALL, false)
+	again_btn.name = "WinAgainButton"
+	again_btn.pressed.connect(_on_win_again_pressed)
+	btn_row.add_child(again_btn)
+	var menu_btn := _button("Main Menu", FS_SMALL, true)
+	menu_btn.name = "WinMenuButton"
+	menu_btn.pressed.connect(_on_win_menu_pressed)
+	btn_row.add_child(menu_btn)
+
+
+## Shows the win screen when a seat has taken the match and the showdown
+## reveal is finished. Hidden in the main menu, with the menu open, or while
+## the How to Play page or a deal animation owns the screen.
+func _refresh_win_screen(c: GameController) -> void:
+	if _win_overlay == null or _win_title == null:
+		return
+	var show_win: bool = c != null and c.phase == GameController.PHASE_GAME_OVER and c.match_winner >= 0 and c.match_winner < c.players.size() and not _busy and not is_main_menu_open() and not is_menu_open() and not (_help_overlay != null and _help_overlay.visible)
+	if not show_win:
+		_win_overlay.visible = false
+		return
+	_win_overlay.visible = true
+	var winner_index: int = c.match_winner
+	var winner: GameController.Seat = c.players[winner_index]
+	var human_won: bool = winner.human
+	_win_title.text = "YOU WIN!" if human_won else "%s WINS!" % winner.name.to_upper()
+	_win_title.add_theme_color_override("font_color", C_BRASS if human_won else winner.accent.lightened(0.35))
+	_win_prize_label.text = "PRIZE  $%s" % GameController.format_money(c.win_target)
+	_win_detail_label.text = "Final bankroll: $%s" % GameController.format_money(winner.bankroll)
+
+	for child in _win_rows.get_children():
+		_win_rows.remove_child(child)
+		child.queue_free()
+	var order: Array[int] = []
+	for i in range(c.players.size()):
+		order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool: return c.players[a].bankroll > c.players[b].bankroll)
+	for idx in order:
+		var seat: GameController.Seat = c.players[idx]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var name_text: String = seat.name
+		if seat.human and seat.name.strip_edges().to_upper() != "YOU":
+			name_text += " (YOU)"
+		var name_lbl := _label(name_text, FS_SMALL, seat.accent.lightened(0.40) if idx == winner_index else C_CREAM)
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.clip_text = true
+		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row.add_child(name_lbl)
+		var money_lbl := _label("$%s" % GameController.format_money(seat.bankroll), FS_SMALL, C_BRASS if idx == winner_index else C_CREAM, true)
+		row.add_child(money_lbl)
+		if idx == winner_index:
+			row.add_child(_label("WINNER", FS_SMALL, C_BRASS, true))
+		_win_rows.add_child(row)
+
+
+## Plain text of the win screen (title, prize, detail and every standings row).
+## Used by tests and accessible tools.
+func win_text() -> String:
+	var parts: Array[String] = []
+	if _win_title != null and _win_title.text != "":
+		parts.append(_win_title.text)
+	if _win_prize_label != null and _win_prize_label.text != "":
+		parts.append(_win_prize_label.text)
+	if _win_detail_label != null and _win_detail_label.text != "":
+		parts.append(_win_detail_label.text)
+	if _win_rows != null:
+		for row in _win_rows.get_children():
+			_collect_label_text(row, parts)
+	return " ".join(parts)
+
+
+func _on_win_again_pressed() -> void:
+	if _controller == null or _controller.phase != GameController.PHASE_GAME_OVER:
+		return
+	_controller.start_next_round()
+
+
+func _on_win_menu_pressed() -> void:
+	if _win_overlay != null:
+		_win_overlay.visible = false
+	leave_to_menu_requested.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -1122,12 +1937,66 @@ func refresh() -> void:
 		_dealer_label.text = "DEALER: %s" % c.players[c.dealer_index].name.to_upper()
 	else:
 		_dealer_label.text = "DEALER: -"
-	_phase_badge.text = _phase_callout(c)
+	if _phase_badge != null:
+		_phase_badge.text = _phase_callout(c)
 	_status_label.text = _busy_message if (_busy and _busy_message != "") else c.status_text
+	_update_match_point(c)
+	_update_step_tracker(c)
 	_rebuild_chips()
 	_rebuild_log()
 	_rebuild_result()
 	_refresh_actions()
+	_refresh_win_screen(c)
+
+
+## Four-step tracker: DEAL > DEALER > DEALS > SHOWDOWN. The current step is
+## gold, the others are muted.
+func _update_step_tracker(c: GameController) -> void:
+	if _step_labels.is_empty() or c == null:
+		return
+	var current: String = "deal"
+	if _busy and _cinematic_mode:
+		current = "showdown"
+	elif _busy:
+		current = "deal"
+	else:
+		match c.phase:
+			GameController.PHASE_DEALER_CHOICE, GameController.PHASE_TAKEOVER:
+				current = "dealer"
+			GameController.PHASE_OFFERS, GameController.PHASE_OFFER_RESPONSE:
+				current = "deals"
+			GameController.PHASE_CHALLENGE_DECISION, GameController.PHASE_ROUND_END, GameController.PHASE_GAME_OVER:
+				current = "showdown"
+			_:
+				current = "deal"
+	for key in _step_labels.keys():
+		var lbl: Label = _step_labels[key]
+		var active: bool = str(key) == current
+		lbl.add_theme_color_override("font_color", C_BRASS if active else C_MUTED)
+		lbl.add_theme_color_override("font_shadow_color", C_SHADOW if active else Color(0, 0, 0, 0))
+
+
+func _toggle_log() -> void:
+	_log_open = not _log_open
+	_rebuild_log()
+
+
+## Banner under the status line: one more win (a double) would reach the
+## match target for any active seat. Hidden while dealing or in the showdown.
+func _update_match_point(c: GameController) -> void:
+	if _match_point_label == null:
+		return
+	var names: Array[String] = []
+	if c != null and not _busy and not _cinematic_mode:
+		for seat in c.players:
+			if not seat.eliminated and GameRules.at_match_point(seat.bankroll, c.win_target):
+				names.append(seat.name)
+	if names.is_empty():
+		_match_point_label.visible = false
+		_match_point_label.text = ""
+		return
+	_match_point_label.text = "MATCH POINT — %s: one win takes the match!" % ", ".join(names)
+	_match_point_label.visible = true
 
 
 func _phase_callout(c: GameController) -> String:
@@ -1181,11 +2050,11 @@ func _rebuild_chips() -> void:
 		var delta_info: Dictionary = _bankroll_deltas.get(i, {})
 		var active_delta: int = int(delta_info.get("delta", 0)) if int(delta_info.get("expires", 0)) > now else 0
 
-		var border: Color = Color(0.72, 0.55, 0.32, 0.60)
+		var border: Color = Color(0.72, 0.55, 0.32, 0.40)
 		var border_width: int = 1
 		if is_acting:
-			border = seat.accent.lightened(0.25)
-			border_width = 3
+			border = seat.accent.lightened(0.30)
+			border_width = 4
 		elif is_dealer:
 			border = C_BRASS
 			border_width = 2
@@ -1193,50 +2062,67 @@ func _rebuild_chips() -> void:
 		if i == GameController.HUMAN_INDEX:
 			bg = Color(0.07, 0.135, 0.155, 0.96)
 		if is_acting:
-			bg = bg.lightened(0.06)
+			bg = bg.lightened(0.07)
 		if seat.eliminated:
 			bg = Color(0.045, 0.055, 0.06, 0.9)
 
 		var chip := PanelContainer.new()
 		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		chip.add_theme_stylebox_override("panel", _make_style(bg, border, border_width, 0, 8.0, 4.0))
+		chip.add_theme_stylebox_override("panel", _make_style(bg, border, border_width, 0, 8.0, 3.0))
 		chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_chips_row.add_child(chip)
 
 		var box := VBoxContainer.new()
-		box.add_theme_constant_override("separation", -2)
+		box.add_theme_constant_override("separation", -3)
 		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		chip.add_child(box)
 
-		var name_text: String = "You" if i == GameController.HUMAN_INDEX else seat.name
-		var name_color: Color = C_MUTED if seat.eliminated else seat.accent.lightened(0.35)
-		box.add_child(_label(name_text, FS_SMALL, name_color))
+		# Row 1: name (with a YOU mark) on the left, one short state tag on the right.
+		var top_row := HBoxContainer.new()
+		top_row.add_theme_constant_override("separation", 4)
+		top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(top_row)
+		var name_text: String = seat.name
+		if seat.human and seat.name.strip_edges().to_upper() != "YOU":
+			name_text += " (YOU)"
+		var name_color: Color = C_MUTED if seat.eliminated else seat.accent.lightened(0.40)
+		var name_lbl := _label(name_text, FS_SMALL, name_color)
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.clip_text = true
+		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		top_row.add_child(name_lbl)
+		var tag_text: String = ""
+		var tag_color: Color = C_MUTED
+		if seat.eliminated:
+			tag_text = "OUT"
+			tag_color = C_BAD
+		elif seat.folded:
+			tag_text = "FOLDED"
+		elif is_acting:
+			tag_text = "YOUR TURN" if i == GameController.HUMAN_INDEX else "TURN"
+			tag_color = C_BRASS if i == GameController.HUMAN_INDEX else seat.accent.lightened(0.35)
+		elif is_dealer:
+			tag_text = "DEALER"
+			tag_color = C_BRASS
+		if tag_text != "":
+			top_row.add_child(_label(tag_text, FS_SMALL, tag_color, true))
+
+		# Row 2: money on the left, this round's change on the right.
+		var bottom_row := HBoxContainer.new()
+		bottom_row.add_theme_constant_override("separation", 4)
+		bottom_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(bottom_row)
 		var money_color: Color = C_BRASS if not seat.eliminated else C_MUTED
 		if active_delta > 0:
 			money_color = C_GOOD
 		elif active_delta < 0:
 			money_color = C_BAD
-		box.add_child(_label("$%s" % GameController.format_money(seat.bankroll), FS_SMALL, money_color))
-
-		var tags: Array[String] = []
-		if is_acting:
-			tags.append("TURN")
-		if seat.doubled:
-			tags.append("DOUBLED")
-		if seat.eliminated:
-			tags.append("ELIMINATED")
-		elif seat.folded:
-			tags.append("FOLDED")
+		var money_lbl := _label("$%s" % GameController.format_money(seat.bankroll), FS_SMALL, money_color, true)
+		money_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bottom_row.add_child(money_lbl)
 		if active_delta != 0:
 			var prefix: String = "+" if active_delta > 0 else "-"
-			tags.append("%s$%s" % [prefix, GameController.format_money(absi(active_delta))])
-		if not tags.is_empty():
-			var tag_color: Color = C_BRASS if is_acting else C_MUTED
-			if active_delta > 0:
-				tag_color = C_GOOD
-			elif active_delta < 0:
-				tag_color = C_BAD
-			box.add_child(_label(" ".join(tags), FS_SMALL, tag_color))
+			bottom_row.add_child(_label("%s$%s" % [prefix, GameController.format_money(absi(active_delta))], FS_SMALL, C_GOOD if active_delta > 0 else C_BAD))
 
 
 func _esc(text: String) -> String:
@@ -1245,16 +2131,12 @@ func _esc(text: String) -> String:
 
 func _rebuild_log() -> void:
 	var c: GameController = _controller
-	if _cinematic_mode:
-		# Showdown view uses the scorecard column; the log would cover the mats.
-		_log_panel.visible = false
-		return
 	if c == null or c.event_log.is_empty():
+		_log_label.text = ""
 		_log_panel.visible = false
 		return
-	_log_panel.visible = true
 	var lines: Array[String] = []
-	var start: int = maxi(0, c.event_log.size() - 2)
+	var start: int = maxi(0, c.event_log.size() - 10)
 	for i in range(start, c.event_log.size()):
 		var text: String = _esc(c.event_log[i])
 		if i == c.event_log.size() - 1:
@@ -1262,6 +2144,11 @@ func _rebuild_log() -> void:
 		else:
 			lines.append("[color=#8ea3a6]%s[/color]" % text)
 	_log_label.text = "\n".join(lines)
+	# The log is opened on demand from the top bar; it never covers the table
+	# by itself and hides during the showdown view.
+	_log_panel.visible = _log_open and not _cinematic_mode and not is_main_menu_open() and not is_menu_open()
+	if _log_button != null:
+		_log_button.text = "Hide Log" if _log_open else "Log"
 
 
 func _describe(cards: Array) -> String:
@@ -1287,22 +2174,80 @@ func _outcome_text(c: GameController, result: Dictionary, outcome: String) -> St
 func _apply_result_panel_layout() -> void:
 	if _result_title != null:
 		_result_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var body_width: float = 200.0 if _cinematic_mode else 396.0
 	if _cinematic_mode:
 		_result_panel.offset_left = -276.0
 		_result_panel.offset_top = 158.0
-		if _result_body != null:
-			_result_body.custom_minimum_size.x = 200.0
 	else:
 		_result_panel.offset_left = -452.0
 		_result_panel.offset_top = 184.0
-		if _result_body != null:
-			_result_body.custom_minimum_size.x = 396.0
+	if _result_headline != null:
+		_result_headline.custom_minimum_size.x = body_width
+	if _result_table != null:
+		_result_table.custom_minimum_size.x = body_width
 	_result_panel.offset_right = -14.0
+
+
+func _clear_result_table() -> void:
+	for child in _result_table.get_children():
+		_result_table.remove_child(child)
+		child.queue_free()
+
+
+func _result_seat_color(c: GameController, player_name: String) -> Color:
+	for seat in c.players:
+		if seat.name == player_name:
+			return seat.accent.lightened(0.35)
+	return C_CREAM
+
+
+## One row of the result table, three short lines so it fits the narrow
+## right-hand column: 1) name + word badge, 2) hand name, 3) dealer tag +
+## money change. Badges use words and color, never color alone.
+func _result_add_row(c: GameController, player_name: String, hand_text: String, badge: String, badge_color: Color, change_text: String, change_color: Color, tag: String = "") -> void:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", -3)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_result_table.add_child(row)
+	# Line 1: name on the left, result badge on the right.
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 6)
+	name_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(name_row)
+	var name_lbl := _label(player_name, FS_SMALL, _result_seat_color(c, player_name), true)
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_lbl.clip_text = true
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_row.add_child(name_lbl)
+	name_row.add_child(_label(badge, FS_SMALL, badge_color, true))
+	# Line 2: the revealed hand.
+	row.add_child(_label(hand_text, FS_SMALL, C_MUTED))
+	# Line 3: optional DEALER tag on the left, money change on the right.
+	var change_row := HBoxContainer.new()
+	change_row.add_theme_constant_override("separation", 6)
+	change_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(change_row)
+	if tag != "":
+		change_row.add_child(_label(tag, FS_SMALL, C_BRASS))
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	change_row.add_child(spacer)
+	change_row.add_child(_label(change_text, FS_SMALL, change_color))
+
+
+func _signed_money(delta: int) -> String:
+	if delta > 0:
+		return "+$%s" % GameController.format_money(delta)
+	if delta < 0:
+		return "-$%s" % GameController.format_money(absi(delta))
+	return "$0"
 
 
 func _rebuild_result() -> void:
 	var c: GameController = _controller
 	_apply_result_panel_layout()
+	_clear_result_table()
 	if _busy or c == null or c.last_showdown.is_empty():
 		_result_panel.visible = false
 		return
@@ -1312,56 +2257,49 @@ func _rebuild_result() -> void:
 	_result_panel.visible = true
 	var result: Dictionary = c.last_showdown
 	if c.phase == GameController.PHASE_GAME_OVER and c.match_winner >= 0:
-		_result_title.text = "MATCH OVER — %s WINS" % c.players[c.match_winner].name.to_upper()
+		if c.players[c.match_winner].human:
+			_result_title.text = "MATCH OVER — YOU WIN"
+		else:
+			_result_title.text = "MATCH OVER — %s WINS" % c.players[c.match_winner].name.to_upper()
 	else:
-		_result_title.text = "ROUND %d SCORECARD" % c.round_number
+		_result_title.text = "ROUND %d RESULT" % c.round_number
 
-	var lines: Array[String] = []
 	var dealer_name: String = str(result.get("dealer_name", ""))
 	var dealer_hand: Array = result.get("dealer_hand", [])
 	var dealer_before: int = int(result.get("dealer_bankroll_before", 0))
 	var dealer_after: int = int(result.get("dealer_bankroll_after", 0))
 	var outcome: String = str(result.get("outcome", ""))
 	if dealer_hand.size() == GameRules.CARDS_PER_HAND:
-		var dealer_line: String = "[color=#f0c36a]Dealer %s[/color]  %s" % [
-			_esc(dealer_name), _esc(_describe(dealer_hand))
-		]
-		if dealer_after != dealer_before:
-			dealer_line += "   [color=#f08f7a]$%s -> $%s[/color]" % [
-				GameController.format_money(dealer_before), GameController.format_money(dealer_after)
-			]
-		lines.append(dealer_line)
+		var dealer_delta: int = dealer_after - dealer_before
+		var dealer_badge: String = "TIE"
+		var dealer_color: Color = C_MUTED
+		if dealer_delta > 0:
+			dealer_badge = "WIN"
+			dealer_color = C_GOOD
+		elif dealer_delta < 0:
+			dealer_badge = "LOSE"
+			dealer_color = C_BAD
+		_result_add_row(c, dealer_name, _describe(dealer_hand), dealer_badge, dealer_color, _signed_money(dealer_delta), dealer_color, "DEALER")
 
 	var entries: Array = result.get("entries", [])
 	if entries.is_empty():
-		lines.append("[color=#a3b5b6]No challengers were revealed.[/color]")
+		_result_table.add_child(_label("No challengers were revealed.", FS_SMALL, C_MUTED))
 	for entry_variant in entries:
 		var entry: Dictionary = entry_variant
 		var result_code: String = str(entry.get("result", "tie"))
-		var color_hex: String = "#a3b5b6"
 		var badge: String = "TIE"
+		var badge_color: Color = C_MUTED
 		if result_code == "win":
-			color_hex = "#93e09c"
 			badge = "WIN"
+			badge_color = C_GOOD
 		elif result_code == "lose":
-			color_hex = "#f08f7a"
 			badge = "LOSE"
+			badge_color = C_BAD
 		var hand_cards: Array = entry.get("hand", [])
-		var old_money: String = GameController.format_money(int(entry.get("old_bankroll", 0)))
-		var new_money: String = GameController.format_money(int(entry.get("new_bankroll", 0)))
-		var line: String = "[color=%s]%s[/color]  %s  [color=%s][%s][/color]  $%s -> $%s" % [
-			color_hex,
-			_esc(str(entry.get("name", ""))),
-			_esc(_describe(hand_cards)),
-			color_hex,
-			badge,
-			old_money,
-			new_money,
-		]
-		lines.append(line)
-	lines.append("")
-	lines.append("[color=#f0c36a]%s[/color]" % _esc(_outcome_text(c, result, outcome)))
+		var delta: int = int(entry.get("new_bankroll", 0)) - int(entry.get("old_bankroll", 0))
+		_result_add_row(c, str(entry.get("name", "")), _describe(hand_cards), badge, badge_color, _signed_money(delta), badge_color if delta != 0 else C_MUTED)
 
+	_result_headline.text = _outcome_text(c, result, outcome)
 	var eliminated: Array = result.get("eliminated", [])
 	if not eliminated.is_empty():
 		var names: Array[String] = []
@@ -1370,8 +2308,25 @@ func _rebuild_result() -> void:
 			if idx >= 0 and idx < c.players.size():
 				names.append(c.players[idx].name)
 		if not names.is_empty():
-			lines.append("[color=#f08f7a]Eliminated: %s[/color]" % _esc(", ".join(names)))
-	_result_body.text = "\n".join(lines)
+			_result_table.add_child(_label("Out of the match: %s" % ", ".join(names), FS_SMALL, C_BAD))
+
+
+## Plain text of the result panel (headline plus every label in the table).
+## Used by tests and accessible tools.
+func result_text() -> String:
+	var parts: Array[String] = []
+	if _result_headline != null and _result_headline.text != "":
+		parts.append(_result_headline.text)
+	for row in _result_table.get_children():
+		_collect_label_text(row, parts)
+	return " ".join(parts)
+
+
+func _collect_label_text(node: Node, parts: Array[String]) -> void:
+	if node is Label:
+		parts.append((node as Label).text)
+	for child in node.get_children():
+		_collect_label_text(child, parts)
 
 
 func _configure_offer_spin(max_offer: int) -> void:
@@ -1430,7 +2385,13 @@ func _refresh_actions() -> void:
 		_btn_next.text = "New Match (Enter)" if c.phase == GameController.PHASE_GAME_OVER else "Next Round (Enter)"
 	if can_offer:
 		_configure_offer_spin(max_offer)
-		_offer_hint.text = "Ask dealer to pay (max $%s)" % GameController.format_money(max_offer)
+		var requests_left: int = c.deal_requests_remaining(GameController.HUMAN_INDEX)
+		if c.phase == GameController.PHASE_CHALLENGE_DECISION:
+			_btn_request.text = "Change Request (A)"
+			_offer_hint.text = "Change request (%d left, max $%s)" % [requests_left, GameController.format_money(max_offer)]
+		else:
+			_btn_request.text = "Request Deal (A)"
+			_offer_hint.text = "Ask dealer to pay (max $%s, %d requests)" % [GameController.format_money(max_offer), requests_left]
 
 	if c.players.size() > 0:
 		var human: GameController.Seat = c.players[GameController.HUMAN_INDEX]
@@ -1444,6 +2405,33 @@ func _refresh_actions() -> void:
 			_hand_label.text = "YOUR HAND   %s" % c.hand_summary(GameController.HUMAN_INDEX)
 	else:
 		_hand_label.text = ""
+
+	# One plain question line above the buttons: says what is happening and
+	# what the choices mean. Hidden while the table is busy or a bot thinks.
+	var prompt_text: String = ""
+	if not _busy and c.players.size() > 0:
+		if can_respond:
+			var offerer_index: int = int(c.pending_offer.get("offerer", -1))
+			var offerer_name: String = c.players[offerer_index].name if offerer_index >= 0 and offerer_index < c.players.size() else "The offerer"
+			var reply_amount: int = int(c.pending_offer.get("amount", 0))
+			var reply_left: int = c.deal_requests_remaining(offerer_index)
+			prompt_text = "%s asks for $%s to fold. %d request%s left." % [offerer_name, GameController.format_money(reply_amount), reply_left, "" if reply_left == 1 else "s"]
+		elif can_double or can_out:
+			prompt_text = "Your call as dealer: double, or go Out?"
+		elif can_offer and c.phase == GameController.PHASE_CHALLENGE_DECISION:
+			var own_left: int = c.deal_requests_remaining(GameController.HUMAN_INDEX)
+			prompt_text = "Change your request (%d left), challenge, or fold." % own_left
+		elif can_offer:
+			var offers_left: int = c.deal_requests_remaining(GameController.HUMAN_INDEX)
+			prompt_text = "Ask for a deal, challenge, or fold. %d request%s left." % [offers_left, "" if offers_left == 1 else "s"]
+		elif can_takeover:
+			prompt_text = "The dealer went Out. Take the seat, or fold?"
+		elif can_cf:
+			prompt_text = "Challenge the dealer's hand, or fold."
+		# Round-over text lives in the result headline, so the panel stays short
+		# in the showdown view and never covers a mat.
+	_prompt_label.text = prompt_text
+	_prompt_label.visible = prompt_text != ""
 
 	var any_action: bool = can_double or can_out or can_takeover or can_offer or can_cf or can_respond or round_over
 	_waiting_label.visible = false
@@ -1473,6 +2461,8 @@ func _refresh_actions() -> void:
 # ---------------------------------------------------------------------------
 
 func _toggle_menu() -> void:
+	if is_main_menu_open():
+		return
 	_set_menu_visible(not _menu_overlay.visible)
 
 
@@ -1483,6 +2473,7 @@ func _set_menu_visible(show_menu: bool) -> void:
 			if _seat_option.get_item_id(i) == _controller.seat_count:
 				_seat_option.select(i)
 				break
+	refresh()
 
 
 func _on_start_new_match() -> void:
@@ -1490,7 +2481,12 @@ func _on_start_new_match() -> void:
 		return
 	var seats: int = _seat_option.get_selected_id()
 	_set_menu_visible(false)
-	_controller.start_match(seats)
+	start_game_requested.emit({"name": _player_name, "character": _player_character, "seats": seats, "rematch": true})
+
+
+func _on_leave_to_main_menu_pressed() -> void:
+	_set_menu_visible(false)
+	leave_to_menu_requested.emit()
 
 
 func _on_setting_changed(_value: Variant = null) -> void:
@@ -1506,6 +2502,12 @@ func get_settings() -> Dictionary:
 		"reduced_motion": _reduce_check.button_pressed,
 		"sfx_volume": float(_volume_slider.value),
 		"sfx_muted": _mute_check.button_pressed,
+		"room_volume": float(_room_slider.value),
+		"player_name": _player_name,
+		"player_character": _player_character,
+		"map": _map_id,
+		"hud_scale": _hud_scale,
+		"win_target": _win_target,
 	}
 
 
@@ -1522,6 +2524,35 @@ func apply_settings(settings: Dictionary) -> void:
 		_volume_slider.set_value_no_signal(clampf(float(settings["sfx_volume"]), 0.0, 1.0))
 	if settings.has("sfx_muted"):
 		_mute_check.set_pressed_no_signal(bool(settings["sfx_muted"]))
+	if settings.has("room_volume"):
+		_room_slider.set_value_no_signal(clampf(float(settings["room_volume"]), 0.0, 1.0))
+	if settings.has("player_name"):
+		_player_name = str(settings["player_name"]).strip_edges()
+		if _player_name == "":
+			_player_name = "Player"
+		if _name_edit != null:
+			_name_edit.text = _player_name
+	if settings.has("player_character"):
+		var wanted: String = str(settings["player_character"])
+		if not GameController.character_info(wanted).is_empty():
+			_player_character = wanted
+	if settings.has("map"):
+		var wanted_map: String = str(settings["map"])
+		if MAP_INFO.has(wanted_map):
+			_map_id = wanted_map
+	if settings.has("hud_scale"):
+		set_hud_scale(float(settings["hud_scale"]))
+	if settings.has("win_target"):
+		set_win_target(int(settings["win_target"]))
+	_refresh_character_ui()
+
+
+func _on_hud_scale_selected(index: int) -> void:
+	if _hud_scale_option == null:
+		return
+	var percent: int = _hud_scale_option.get_item_id(index)
+	set_hud_scale(float(percent) / 100.0)
+	settings_changed.emit(get_settings())
 
 
 # ---------------------------------------------------------------------------
@@ -1595,6 +2626,15 @@ func _on_next_pressed() -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _controller == null or not event.pressed or event.echo:
+		return
+	if is_main_menu_open():
+		# On the front screen only text entry is active; gameplay hotkeys stay off.
+		# Esc closes the How to Play page when it is open.
+		if _help_overlay != null and _help_overlay.visible:
+			var help_key := event as InputEventKey
+			if help_key != null and (help_key.keycode == KEY_ESCAPE or help_key.physical_keycode == KEY_ESCAPE):
+				_on_close_help_pressed()
+				get_viewport().set_input_as_handled()
 		return
 	if _busy:
 		return

@@ -11,13 +11,44 @@ Built in Godot 4.8 (GL Compatibility). The approved design is in [`GAME_DESIGN.m
   Godot_v4.8-stable_win64_console.exe --path "C:\Users\Administrator\Documents\dealer's-call"
   ```
 
+## Main menu and profile
+
+The game opens on the main menu (over the dimmed 3D scene). The big **DEALER'S CALL** title sits on a left-hand
+panel; on the right the chosen character stands in the 3D world and turns to face you. Pick **your name** (up to 14
+characters), **your character** from eight character cards (each has a small pixel face portrait and a one-line
+blurb), then use **Match setup** to pick a **location**, the **winning prize** ($1,000,000 / $5,000,000 /
+$10,000,000 / $25,000,000 / $100,000,000; default $10,000,000) and the **table size** (3–5 players) and press **Play**.
+The winning prize is the bankroll a round winner needs to take the match. It is saved in the settings file and
+kept across rematches.
+Your character sets your color on the HUD seat plates and chip stack; the other players use the other characters,
+so a match has a different line-up of opponents each time. **How to Play** opens a separate page with four short
+steps, the hand order and the card order. **Options** opens the settings panel. No online option is shown yet.
+
+### Locations (map picker)
+
+- **Campus Terrace** (default) — a daytime university courtyard built in `terrace.gd`: green artificial turf,
+  black round cafe tables with black slat chairs, the black container **BAR** coffee kiosk with staff, the big
+  beige concrete gate portal, palms and bushy trees, the white-and-grey fence wall with a white double gate and
+  gold emblem, the white **GIU** sign with a red swoosh, a red food truck, patio umbrellas, trash bins, distant
+  campus buildings and a glass tower. Background students stand in line at the kiosk, chat by the fence, walk
+  and sit at tables as quiet props. Its ambience is a busy campus (chatter, cup clinks, birds, breeze).
+- **Observatory** — the original after-hours card room (`room.gd`) with its clock-tick room ambience.
+
+Choosing a location in the main menu swaps the 3D scene behind the menu at once. `terrace.gd` extends
+`room.gd`, so both maps share the same table height, card areas, seat markers and character builders.
+
+The in-game **Menu** button (and `Esc` when no menu is open) has the same settings plus Start New Match and
+Main Menu. Name, character, settings and room sound level persist in `user://dealers_call_settings.cfg`.
+
 ## How to play
 
-- Every seat starts with **$100,000**. First to hold **$10,000,000 or more and win a round** wins the match.
+- Every seat starts with **$100,000**. First to hold the **winning prize or more (default $10,000,000) and win a round** wins the match.
 - The dealer **Doubles** (risking a later halving, once per round) or goes **Out** and passes the dealer role
   to the nearest clockwise volunteer.
 - Each other player may **Request Deal** (ask the dealer to pay them to fold), **Challenge**, or **Fold**.
-  Accepted offers are paid immediately; refused offers go to a Challenge/Fold decision.
+  Accepted offers are paid immediately. After a refusal the offerer may change the price and ask again,
+  up to **3 requests per round** (human and bots alike). After the third request is refused, that player
+  must Challenge or Fold.
 - Showdown reveals the dealer and all challengers at once. Winners double, losers halve, and a losing dealer
   halves once. A pure tie changes nothing and awards no round win. The strongest winning challenger becomes
   the next dealer.
@@ -35,12 +66,41 @@ Built in Godot 4.8 (GL Compatibility). The approved design is in [`GAME_DESIGN.m
 | `A` | Request Deal (uses the offer amount shown) |
 | `C` / `F` | Challenge / Fold |
 | `Y` / `N` | Accept / Refuse a bot's offer (as dealer) |
-| `Enter` | Next Round / New Match |
+| `Enter` | Next Round / Play Again (New Match) |
 
 The game starts with a free cursor, so the **Menu** button and the action buttons work at once (also when the
 window opens unfocused from the editor). Press `Esc` to capture the mouse and look around; `Esc` again frees it.
-The Menu offers 3–5 seat new matches, mouse sensitivity, volume and mute, invert-Y, and reduced camera motion.
+The Menu offers 3–5 seat new matches, mouse sensitivity, sound volume and mute, room sound (ambience + music),
+**HUD size** (100% / 125% / 150%), invert-Y, reduced camera motion, How to Play, Close Menu and Main Menu.
 Settings persist in `user://dealers_call_settings.cfg`.
+
+### HUD readability
+
+- **Top bar:** round, dealer and a four-step tracker (`DEAL > DEALER > DEALS > SHOWDOWN`); the current step is gold.
+  There is no game title in the bar, so the row has room. A **Log** button opens the table history on demand.
+- **Seat plates:** name (with a `(YOU)` mark), money, and one short tag: `DEALER`, `YOUR TURN`, `TURN`, `FOLDED` or
+  `OUT`. The seat that must act gets a thick border in its color; this round's money change shows on the right.
+- **Action panel:** one plain question line above the buttons (for example, who asked for what and how many requests
+  they have left), your hand summary, and only the legal choices. Buttons use one color per meaning: green = make or
+  take a deal, gold = main turn action, red = fold or go Out, grey = refuse.
+- **Table history:** the large always-on log is gone. **Log** opens the last 10 events; it closes with the same
+  button and hides during the showdown.
+- **Result panel:** a headline sentence plus a small table (name + `WIN` / `LOSE` / `TIE` badge, hand name, money
+  change), so results read at a glance. Badges always use the word and the color.
+- **Win screen:** when a seat takes the match, a full-screen panel shows `YOU WIN!` or `<NAME> WINS!`, the prize
+  amount, the winner's final bankroll and the table standings (money from high to low, winner marked `WINNER`),
+  with **Play Again** and **Main Menu** buttons.
+- **How to Play:** a separate page with four short steps, hand order and card order, opened from the main menu or
+  the in-game menu.
+
+### Sound and camera feel
+
+- **Room sound:** a soft looping room bed (clock tick-tock, low lamp hum) and a quiet music loop, both synthesized
+  in `audio.gd`. The Room sound slider controls this layer separately from the sound effects; Mute silences all.
+- **Speaker turn:** while a bot is deciding, the view eases slightly (up to about 24°) toward that seat. Your own
+  look direction is not changed. Reduced camera motion turns the turn off.
+- **Match point:** when any active seat is one win (a double) away from the winning prize, a gold MATCH POINT line
+  under the status text names that seat.
 
 ### Pixel look (always on)
 
@@ -51,7 +111,7 @@ room (transparent background, own camera that mirrors the seat/showdown camera, 
 ranks and suits stay crisp and readable. The HUD stays at native resolution with bitmap pixel fonts.
 
 In the top-down showdown view the dealer mat sits at the top, all challenger mats share one row below it, the
-Table Talk log hides and the scorecard moves into a narrow right-hand column so nothing covers a mat.
+Table Talk log hides and the result table moves into a narrow right-hand column so nothing covers a mat.
 
 ## Visual assets (CC0, Kenney)
 
@@ -62,8 +122,14 @@ Table Talk log hides and the scorecard moves into a narrow right-hand column so 
 - `assets/ui/` — generated bitmap pixel fonts (`pixel_font_small.fnt`, `pixel_font_big.fnt`) used by the HUD.
 - Licence files are stored next to the assets (`*_LICENSE.txt`).
 
-Opponents are four distinct low-poly characters built in `room.gd`: Marlow (rust waistcoat, flat cap, moustache),
-Juniper (gold shawl, bun, round glasses), Sable (hooded indigo cloak, glowing eyes) and Pike (broad, bald, big beard).
+There are eight casual table characters, all friends at the same campus. Their names, bot styles, colors and portrait
+colors live in `GameController.BOT_ROSTER`; each low-poly model is built in `room.gd` and can be swapped per match
+with `room.set_bot_characters()`:
+**Abdeen** (jacket over a hoodie, hood up, long hair swept forward, light goatee, cautious), **Iyad** (short,
+tanned, curly-wavy hair, open shirt over a tee, deal), **Malek** (dark skin, blue hoodie, short hair, long face,
+bold; the default pick), **Karim** (dark skin, blue pullover, clean fade, black pants, bold), **Nour** (dark skin,
+curly puff, gold hoops, mustard cardigan, bold), **Farida** (fair skin, long dark hair, cream hoodie, cautious),
+**Ziad** (backward cap, open checkered shirt, deal) and **Youssef** (glasses, grey crewneck, cautious).
 
 ## Backup before the visual overhaul
 
@@ -82,8 +148,9 @@ Keep it untouched to compare or to reverse the visual changes.
 | `audio.gd` | Procedurally synthesized sound cues. |
 | `deck_3d.gd` | Table deck stack prop and riffle-shuffle animation. |
 | `main.gd` / `main.tscn` | Scene wiring, fixed pixel SubViewport, deal/showdown choreography, bot pacing. |
-| `hud.gd` | Pixel-art HUD, floating seat/showdown plates, presets, scorecard, menu/help. |
-| `room.gd` / `Room.tscn` | Observatory card room, Kenney furniture, lighting, table, seats, characters. |
+| `hud.gd` | Pixel-art HUD: top bar with step tracker, seat plates, Log panel, action prompt and buttons, result table, win screen, winning prize picker, character cards with pixel portraits, How to Play page, menu/settings (including HUD size). |
+| `room.gd` / `Room.tscn` | Observatory card room, Kenney furniture, lighting, table, seats, characters, preview character helper. |
+| `terrace.gd` | Campus Terrace map (extends `room.gd`): turf, kiosk, gate, fence, palms, signs, props and background students. |
 | `card_3d.gd` / `Card3D.tscn` | Textured card prop (Kenney art, suit variants) and flip reveal. |
 | `assets/` | Card art, furniture models, pixel fonts and licence files. |
 | `legacy/` | Archived earlier prototype (`game.gd`); superseded and unused. |
