@@ -74,6 +74,10 @@ var _phase_badge: Label
 var _status_label: Label
 var _match_point_label: Label
 var _step_labels: Dictionary = {}
+var _step_nodes: Array[Control] = []
+var _steps_row: HBoxContainer
+var _title_row: HBoxContainer
+var _top_box: VBoxContainer
 var _chips_row: HBoxContainer
 var _top_panel: PanelContainer
 var _menu_button: Button
@@ -305,6 +309,74 @@ func _apply_ui_scale() -> void:
 	_ui_root.scale = Vector2(_hud_scale, _hud_scale)
 	_ui_root.position = Vector2.ZERO
 	_ui_root.size = view_size / _hud_scale
+	_relayout_top_row()
+
+
+## Keeps the round, dealer, step tracker and the Chat / Log / Menu buttons
+## inside the top bar on small screens. The hint goes first, then the tracker
+## moves to its own line, then the dealer label is dropped.
+func _relayout_top_row() -> void:
+	if _top_panel == null or _ui_root == null or _title_row == null or _steps_row == null:
+		return
+	var avail: float = _ui_root.size.x - 52.0
+	var sep: float = float(_title_row.get_theme_constant("separation"))
+	var round_w: float = _round_label.get_combined_minimum_size().x
+	var dealer_w: float = _dealer_label.get_combined_minimum_size().x
+	var hint_w: float = _look_hint.get_combined_minimum_size().x
+	var chat_w: float = _chat_button.get_combined_minimum_size().x
+	var log_w: float = _log_button.get_combined_minimum_size().x
+	var menu_w: float = _menu_button.get_combined_minimum_size().x
+	var steps_w: float = sep * float(maxi(0, _step_nodes.size() - 1))
+	for node in _step_nodes:
+		steps_w += node.get_combined_minimum_size().x
+	var show_hint: bool = false
+	var steps_in_title: bool = false
+	var show_dealer: bool = true
+	if _top_row_width(round_w, dealer_w, steps_w, hint_w, chat_w, log_w, menu_w, sep, true, true, true) <= avail:
+		show_hint = true
+		steps_in_title = true
+	elif _top_row_width(round_w, dealer_w, steps_w, hint_w, chat_w, log_w, menu_w, sep, true, false, true) <= avail:
+		steps_in_title = true
+	elif _top_row_width(round_w, dealer_w, steps_w, hint_w, chat_w, log_w, menu_w, sep, false, false, true) <= avail:
+		pass
+	elif _top_row_width(round_w, dealer_w, steps_w, hint_w, chat_w, log_w, menu_w, sep, false, false, false) <= avail:
+		show_dealer = false
+	else:
+		show_dealer = false
+	_look_hint.visible = show_hint
+	_dealer_label.visible = show_dealer
+	var target: Container = _title_row if steps_in_title else _steps_row
+	for node in _step_nodes:
+		if node.get_parent() != target:
+			if node.get_parent() != null:
+				node.get_parent().remove_child(node)
+			target.add_child(node)
+	if steps_in_title:
+		var idx: int = _dealer_label.get_index() + 1
+		for node in _step_nodes:
+			_title_row.move_child(node, idx)
+			idx += 1
+		_steps_row.visible = false
+	else:
+		_steps_row.visible = true
+
+
+func _top_row_width(round_w: float, dealer_w: float, steps_w: float, hint_w: float, chat_w: float, log_w: float, menu_w: float, sep: float, with_steps: bool, with_hint: bool, with_dealer: bool) -> float:
+	var parts: Array[float] = [round_w]
+	if with_dealer:
+		parts.append(dealer_w)
+	if with_steps:
+		parts.append(steps_w)
+	parts.append(0.0)
+	if with_hint:
+		parts.append(hint_w)
+	parts.append(chat_w)
+	parts.append(log_w)
+	parts.append(menu_w)
+	var total: float = 0.0
+	for part in parts:
+		total += part
+	return total + sep * float(maxi(0, parts.size() - 1))
 
 
 func _update_reticle_and_hint() -> void:
@@ -318,6 +390,7 @@ func _update_reticle_and_hint() -> void:
 			_look_hint.text = "DRAG TO LOOK"
 		else:
 			_look_hint.text = "ESC  free cursor" if _looking else "ESC  look around"
+	_relayout_top_row()
 
 
 # ---------------------------------------------------------------------------
@@ -1009,12 +1082,15 @@ func _build_top_strip(root: Control) -> void:
 	var top_box := VBoxContainer.new()
 	top_box.add_theme_constant_override("separation", 3)
 	top_panel.add_child(top_box)
+	_top_box = top_box
 
 	# Top row: round, dealer and the four-step tracker. The game title stays
-	# on the main menu so this row has room to breathe.
+	# on the main menu so this row has room to breathe. On narrow screens the
+	# tracker moves to its own line (see _relayout_top_row).
 	var title_row := HBoxContainer.new()
 	title_row.add_theme_constant_override("separation", 12)
 	top_box.add_child(title_row)
+	_title_row = title_row
 
 	_round_label = _label("ROUND 0", FS_BIG, C_BRASS, true)
 	_round_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1024,16 +1100,25 @@ func _build_top_strip(root: Control) -> void:
 	title_row.add_child(_dealer_label)
 
 	_step_labels.clear()
+	_step_nodes.clear()
 	for step_index in range(STEP_ORDER.size()):
 		var step_key: String = STEP_ORDER[step_index]
 		if step_index > 0:
 			var sep := _label(">", FS_SMALL, C_MUTED)
 			sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			title_row.add_child(sep)
+			_step_nodes.append(sep)
 		var step_lbl := _label(str(STEP_LABELS[step_key]), FS_SMALL, C_MUTED)
 		step_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		title_row.add_child(step_lbl)
+		_step_nodes.append(step_lbl)
 		_step_labels[step_key] = step_lbl
+
+	var steps_row := HBoxContainer.new()
+	steps_row.name = "StepsRow"
+	steps_row.add_theme_constant_override("separation", 12)
+	steps_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	steps_row.visible = false
+	top_box.add_child(steps_row)
+	_steps_row = steps_row
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2231,6 +2316,7 @@ func refresh() -> void:
 	_rebuild_result()
 	_refresh_actions()
 	_refresh_win_screen(c)
+	_relayout_top_row()
 
 
 ## Four-step tracker: DEAL > DEALER > DEALS > SHOWDOWN. The current step is

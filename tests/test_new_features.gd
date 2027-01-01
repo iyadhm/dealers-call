@@ -175,6 +175,40 @@ func _run() -> void:
 	expect_eq(OnlineSession.clean_chat("   "), "", "blank chat is ignored")
 	expect_eq(OnlineSession.clean_chat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN", "chat is cut to 40 characters")
 
+	# --- Top bar fits on small screens: the Menu button must stay inside the bar.
+	hud.set_touch_mode(true)
+	hud.set_hud_scale(1.25)
+	await process_frame
+	await process_frame
+	var scale_now: float = hud.get_hud_scale()
+	var bar_right: float = (hud._ui_root.size.x - 12.0) * scale_now
+	check(hud._menu_button.get_global_rect().end.x <= bar_right + 1.0, "touch 125%%: Menu button stays inside the top bar (%.1f <= %.1f)" % [hud._menu_button.get_global_rect().end.x, bar_right])
+	check(hud._steps_row.get_child_count() == 0 and not hud._steps_row.visible, "wide top bar keeps the tracker in the title row")
+	# Simulate a phone held sideways: 800 CSS px at 125% gives 640 layout units.
+	hud._ui_root.size = Vector2(640.0, 288.0)
+	hud._relayout_top_row()
+	await process_frame
+	await process_frame
+	bar_right = (hud._ui_root.size.x - 12.0) * scale_now
+	check(not hud._look_hint.visible, "narrow top bar hides the look hint")
+	check(hud._steps_row.visible and hud._steps_row.get_child_count() == hud._step_nodes.size(), "narrow top bar moves the step tracker to its own line")
+	check(hud._dealer_label.visible, "narrow top bar keeps the dealer label when it fits")
+	check(hud._menu_button.get_global_rect().end.x <= bar_right + 1.0, "800 px phone: Menu button stays inside the top bar (%.1f <= %.1f)" % [hud._menu_button.get_global_rect().end.x, bar_right])
+	check(hud._chips_row.get_combined_minimum_size().x <= hud._ui_root.size.x - 52.0, "800 px phone: four seat plates fit the top bar (%.1f)" % hud._chips_row.get_combined_minimum_size().x)
+	# An even narrower screen drops the dealer label too.
+	hud._ui_root.size = Vector2(520.0, 234.0)
+	hud._relayout_top_row()
+	await process_frame
+	await process_frame
+	bar_right = (hud._ui_root.size.x - 12.0) * scale_now
+	check(not hud._dealer_label.visible, "very narrow top bar hides the dealer label")
+	check(hud._menu_button.get_global_rect().end.x <= bar_right + 1.0, "very narrow phone: Menu button stays inside the top bar")
+	hud.set_hud_scale(1.0)
+	hud.set_touch_mode(false)
+	await process_frame
+	await process_frame
+	check(hud._steps_row.get_child_count() == 0 and not hud._steps_row.visible, "wide top bar gets the step tracker back in the title row")
+
 	# --- Dealer idle timer (controller level): dealer choice goes out.
 	var human_dealer_seed: int = _find_seed(4, 0)
 	check(human_dealer_seed > 0, "found a seed where the human is dealer")

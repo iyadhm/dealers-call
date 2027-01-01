@@ -102,7 +102,8 @@ The Menu offers 3–5 seat new matches, mouse sensitivity, sound volume and mute
 How to Play, Close Menu and Main Menu. Settings persist in `user://dealers_call_settings.cfg`.
 
 **Phones and quality.** On a touch browser the HUD starts at 125%, the Esc hints become `DRAG TO LOOK`, and in
-portrait a `TURN YOUR PHONE SIDEWAYS` screen shows. **Auto** picks Low for weak phones (2 GB memory or 2 cores or
+portrait a `TURN YOUR PHONE SIDEWAYS` screen shows. The top bar fits small screens: it hides the look hint
+first, then moves the step tracker to its own line, then drops the dealer label. **Auto** picks Low for weak phones (2 GB memory or 2 cores or
 less) and High for the rest; you can force Low or High in the Menu. Low turns off shadows and the observatory
 decorative lamps, hides the background crowd, stops idle motion and caps at 30 frames per second. High keeps
 shadows, all lamps and 60 frames per second. The web build draws at window size, not at the phone pixel density

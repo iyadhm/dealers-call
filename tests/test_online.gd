@@ -330,4 +330,35 @@ func _run_live() -> void:
 				expect_eq(client.controller.phase, host.controller.phase, "live: client phase matches host")
 				expect_eq(client.controller.players.size(), host.controller.players.size(), "live: seat count matches")
 				expect_eq(client.controller.players[0].name, "Live Guest", "live: viewer sits at seat 0 on the client")
+				# Live chat through the real relay in both directions.
+				var host_chats: Array = []
+				var client_chats: Array = []
+				host.chat_received.connect(func(seat: int, text: String) -> void: host_chats.append([seat, text]))
+				client.chat_received.connect(func(seat: int, text: String) -> void: client_chats.append([seat, text]))
+				check(host.send_chat("live hello"), "live: host sends chat")
+				var wait_host_chat: float = 0.0
+				while wait_host_chat < 5.0 and not client_chats.any(func(e: Array) -> bool: return e[1] == "live hello"):
+					host.update(0.05)
+					client.update(0.05)
+					await create_timer(0.05).timeout
+					wait_host_chat += 0.05
+				var host_local: int = posmod(0 - client._view_seat, client.controller.players.size())
+				check(host_local != 0, "live: host seat is not the guest's own seat")
+				check(client_chats.any(func(e: Array) -> bool: return e[0] == host_local and e[1] == "live hello"), "live: guest receives host chat above host seat %d (got %s)" % [host_local, str(client_chats)])
+				check(host_chats == [[0, "live hello"]], "live: host sees own chat once at seat 0 (got %s)" % str(host_chats))
+				check(client.send_chat("guest reply"), "live: guest sends chat")
+				var wait_guest_chat: float = 0.0
+				while wait_guest_chat < 5.0 and not host_chats.any(func(e: Array) -> bool: return e[1] == "guest reply"):
+					host.update(0.05)
+					client.update(0.05)
+					await create_timer(0.05).timeout
+					wait_guest_chat += 0.05
+				check(host_chats.any(func(e: Array) -> bool: return e[0] == 1 and e[1] == "guest reply"), "live: host receives guest chat at seat 1")
+				# Let the host rebroadcast reach the guest too, then check no own duplicate.
+				for _i in 10:
+					host.update(0.05)
+					client.update(0.05)
+					await create_timer(0.05).timeout
+				var own_replies: Array = client_chats.filter(func(e: Array) -> bool: return e[1] == "guest reply")
+				check(own_replies == [[0, "guest reply"]], "live: guest sees own chat once at seat 0 (got %s)" % str(own_replies))
 	print("Live Supabase: %d checks, %d failures" % [_checks - live_checks_before, _failures - live_failures_before])
