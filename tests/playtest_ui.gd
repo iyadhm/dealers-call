@@ -188,7 +188,8 @@ func _run() -> void:
 	# =======================================================================
 	_ok(hud.is_main_menu_open(), "main menu shows at boot")
 	_ok(not _main.is_dealing() and c.players.is_empty(), "no match runs before Play")
-	_ok(hud._char_grid.get_child_count() == 8, "main menu lists all eight characters")
+	_ok(hud._char_grid.get_child_count() == 5, "main menu lists the five visible characters")
+	_ok(not hud._char_buttons.has("nour") and not hud._char_buttons.has("ziad") and not hud._char_buttons.has("youssef"), "Nour, Ziad and Youssef are off the menu for now")
 	_ok(hud._main_menu_overlay.find_child("PlayOnlineButton", true, false) != null, "main menu offers Play Online")
 	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "campus terrace is the default map at boot")
 	_ok(_main.room._preview_character != null, "a character preview stands in the scene at boot")
@@ -211,9 +212,9 @@ func _run() -> void:
 		await _tap(KEY_BACKSPACE)
 	await _type_text("Ace")
 	_ok(name_le.text.contains("Ace"), "typed name appears in the name box")
-	await _click(hud._char_buttons["ziad"])
-	_ok(hud._player_character == "ziad", "clicking a character selects it")
-	_ok(str(hud._char_buttons["ziad"].text).begins_with(">"), "the selected character is marked")
+	await _click(hud._char_buttons["karim"])
+	_ok(hud._player_character == "karim", "clicking a character selects it")
+	_ok(str(hud._char_buttons["karim"].text).begins_with(">"), "the selected character is marked")
 	await _frames(3)
 	_ok(_main.room._preview_character != null and _main.room._preview_character.find_children("*", "MeshInstance3D", true, false).size() > 5, "chosen character model shows in the scene during selection")
 	# Winning prize picker via the real popup (default $10,000,000, row 2).
@@ -248,11 +249,11 @@ func _run() -> void:
 	hud._prize_option.select(2)
 	hud._on_prize_selected(2)
 	_ok(c.win_target == 10000000 and hud.get_profile().get("win_target", 0) == 10000000, "prize picker can be set back to $10,000,000")
-	_ok(c.players[0].accent == Color("f0c36a"), "player seat uses the chosen character's color")
+	_ok(c.players[0].accent == Color("6cc58a"), "player seat uses the chosen character's color")
 	var bot_names: Array[String] = []
 	for i in range(1, c.players.size()):
 		bot_names.append(c.players[i].name)
-	_ok(not bot_names.has("Ziad"), "the chosen character is not also a bot")
+	_ok(not bot_names.has("Karim"), "the chosen character is not also a bot")
 
 	# =======================================================================
 	print("== 1. boot, cursor, menu ==")

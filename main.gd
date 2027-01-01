@@ -306,7 +306,7 @@ func _on_start_game_requested(profile: Dictionary) -> void:
 	if player_name == "":
 		player_name = "Player"
 	var character: String = str(profile.get("character", _settings.get("player_character", GameController.DEFAULT_HUMAN_CHARACTER)))
-	if GameController.character_info(character).is_empty():
+	if not GameController.character_in_menu(character):
 		character = GameController.DEFAULT_HUMAN_CHARACTER
 	var seats: int = clampi(int(profile.get("seats", DEFAULT_SEATS)), GameController.MIN_SEATS, GameController.MAX_SEATS)
 	var map_id: String = str(profile.get("map", _settings.get("map", DEFAULT_MAP)))
@@ -1474,7 +1474,7 @@ func _save_online_profile(profile: Dictionary) -> void:
 	if player_name == "":
 		player_name = "Player"
 	var character: String = str(profile.get("character", _settings.get("player_character", GameController.DEFAULT_HUMAN_CHARACTER)))
-	if GameController.character_info(character).is_empty():
+	if not GameController.character_in_menu(character):
 		character = GameController.DEFAULT_HUMAN_CHARACTER
 	var map_id_value: String = str(profile.get("map", _settings.get("map", DEFAULT_MAP)))
 	if not MAP_IDS.has(map_id_value):

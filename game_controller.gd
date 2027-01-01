@@ -38,15 +38,17 @@ const PHASE_GAME_OVER := "game_over"
 ## and the accent is the character's color for name plates and chip stacks.
 ## skin / hair / top are used for the small menu portrait. The first four are
 ## the default bot line-up for seats 1..4 in a plain start_match() call.
+## "in_menu": false keeps a character off the picker for now (Nour, Ziad,
+## Youssef); it still exists as a bot and its model stays in the game.
 const BOT_ROSTER: Array[Dictionary] = [
 	{"id": "abdeen", "name": "Abdeen", "profile": "cautious", "accent": "9a7fe0", "skin": "c79a76", "hair": "241b17", "top": "3b4859", "blurb": "Jacket over a hoodie, hood up, hair swept forward. Watches before he acts."},
-	{"id": "iyad", "name": "Iyad", "profile": "deal", "accent": "e0a43c", "skin": "d2a987", "hair": "4a3324", "top": "b9c9a8", "blurb": "Short and sharp. Curly hair, open shirt. Likes to talk a deal."},
+	{"id": "iyad", "name": "Iyad", "profile": "deal", "accent": "e0a43c", "skin": "d2a987", "hair": "4a3324", "top": "2f7a3e", "blurb": "Green jacket with the hood up, black cap under it. Likes to talk a deal."},
 	{"id": "malek", "name": "Malek", "profile": "bold", "accent": "4f9fe0", "skin": "6f4a33", "hair": "1c1614", "top": "2f5fc4", "blurb": "Blue hoodie, short hair, long face. Calm, bold calls."},
-	{"id": "karim", "name": "Karim", "profile": "bold", "accent": "6cc58a", "skin": "5e3d2b", "hair": "1a1512", "top": "2b6fd6", "blurb": "Blue pullover, clean fade, black pants. Bold and neat."},
-	{"id": "nour", "name": "Nour", "profile": "bold", "accent": "d9689a", "skin": "6a4632", "hair": "1f1815", "top": "d9a441", "blurb": "Curly puff, gold hoops, mustard cardigan. Lively and bold."},
+	{"id": "karim", "name": "Karim", "profile": "bold", "accent": "6cc58a", "skin": "5e3d2b", "hair": "1a1512", "top": "14213d", "blurb": "Dark blue pullover, clean fade, black pants. Bold and neat."},
+	{"id": "nour", "name": "Nour", "profile": "bold", "accent": "d9689a", "skin": "6a4632", "hair": "1f1815", "top": "d9a441", "in_menu": false, "blurb": "Curly puff, gold hoops, mustard cardigan. Lively and bold."},
 	{"id": "farida", "name": "Farida", "profile": "cautious", "accent": "e0785a", "skin": "e3bd9c", "hair": "3a261c", "top": "efe2c8", "blurb": "Long dark hair, cream hoodie. Careful and quiet."},
-	{"id": "ziad", "name": "Ziad", "profile": "deal", "accent": "f0c36a", "skin": "c8966a", "hair": "2a1e18", "top": "d9d2c0", "blurb": "Backward cap, open checkered shirt. Always ready to deal."},
-	{"id": "youssef", "name": "Youssef", "profile": "cautious", "accent": "9fb6c9", "skin": "d8b28c", "hair": "2f2219", "top": "8a8f96", "blurb": "Glasses, grey crewneck. Thinks twice before folding."},
+	{"id": "ziad", "name": "Ziad", "profile": "deal", "accent": "f0c36a", "skin": "c8966a", "hair": "2a1e18", "top": "d9d2c0", "in_menu": false, "blurb": "Backward cap, open checkered shirt. Always ready to deal."},
+	{"id": "youssef", "name": "Youssef", "profile": "cautious", "accent": "9fb6c9", "skin": "d8b28c", "hair": "2f2219", "top": "8a8f96", "in_menu": false, "blurb": "Glasses, grey crewneck. Thinks twice before folding."},
 ]
 const DEFAULT_HUMAN_ACCENT := "4f9fe0"
 const DEFAULT_HUMAN_CHARACTER := "malek"
@@ -71,6 +73,12 @@ static func character_info_or_default(id: String) -> Dictionary:
 	if info.is_empty():
 		return BOT_ROSTER[0]
 	return info
+
+
+## True when the character shows on the main menu picker.
+static func character_in_menu(id: String) -> bool:
+	var info: Dictionary = character_info(id)
+	return not info.is_empty() and bool(info.get("in_menu", true))
 
 
 class Seat extends RefCounted:

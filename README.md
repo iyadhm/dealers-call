@@ -17,8 +17,8 @@ Built in Godot 4.8 (GL Compatibility). The approved design is in [`GAME_DESIGN.m
 
 The game opens on the main menu (over the dimmed 3D scene). The big **DEALER'S CALL** title sits on a left-hand
 panel; on the right the chosen character stands in the 3D world and turns to face you. Pick **your name** (up to 14
-characters), **your character** from eight character cards (each has a small pixel face portrait and a one-line
-blurb), then use **Match setup** to pick a **location**, the **winning prize** ($1,000,000 / $5,000,000 /
+characters), **your character** from five character cards (each has a small pixel face portrait and a one-line
+blurb; Nour, Ziad and Youssef are off the menu for now), then use **Match setup** to pick a **location**, the **winning prize** ($1,000,000 / $5,000,000 /
 $10,000,000 / $25,000,000 / $100,000,000; default $10,000,000) and the **table size** (3–5 players) and press **Play**.
 The winning prize is the bankroll a round winner needs to take the match. It is saved in the settings file and
 kept across rematches.
@@ -148,12 +148,13 @@ Table Talk log hides and the result table moves into a narrow right-hand column 
 - Licence files are stored next to the assets (`*_LICENSE.txt`).
 
 There are eight casual table characters, all friends at the same campus. Their names, bot styles, colors and portrait
-**Abdeen** (jacket over a hoodie, hood up, long hair swept forward, light goatee, cautious), **Iyad** (short,
-tanned, tiny curls at the temples; green jacket with the hood up, dark green hoodie under it, a black cap worn
-under the hood with only the brim showing, black pants, deal), **Malek** (dark skin, blue hoodie, short hair, long face, bold; the default pick), **Karim** (dark
-skin, blue pullover, clean fade, black pants, bold), **Nour** (dark skin, curly puff, gold hoops, mustard
-cardigan, bold), **Farida** (fair skin, long dark hair, cream hoodie, cautious), **Ziad** (backward cap, open
-checkered shirt, deal) and **Youssef** (glasses, grey crewneck, cautious).
+**Abdeen** (the smallest figure at the table; jacket over a hoodie, hood up, long hair swept forward, light goatee,
+cautious), **Iyad** (bigger build, tanned, tiny curls at the temples; green jacket with the hood up, dark green hoodie
+under it, a black cap worn under the hood with only the brim showing, black pants, deal), **Malek** (dark skin, blue
+hoodie, short hair, long face, bold; the default pick), **Karim** (dark skin, very dark blue pullover, clean fade,
+black pants, bold), **Nour** (dark skin, curly puff, gold hoops, mustard cardigan, bold), **Farida** (fair skin, long
+dark hair, cream hoodie, cautious), **Ziad** (backward cap, open checkered shirt, deal) and **Youssef** (glasses,
+grey crewneck, cautious). Nour, Ziad and Youssef are off the menu picker for now but still exist as bots.
 
 ## Backup before the visual overhaul
 

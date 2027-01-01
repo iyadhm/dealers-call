@@ -88,8 +88,9 @@ func _run() -> void:
 	check(hud.is_main_menu_open(), "main menu shows at boot")
 	check(not hud.is_menu_open(), "in-game menu hidden while the main menu shows")
 	check(c.players.is_empty() and not main.is_dealing(), "no match runs before Play")
-	expect_eq(hud._char_grid.get_child_count(), GameController.BOT_ROSTER.size(), "main menu offers every character")
 	expect_eq(GameController.BOT_ROSTER.size(), 8, "eight characters in the roster")
+	expect_eq(hud._char_grid.get_child_count(), 5, "main menu offers the five visible characters")
+	check(not hud._char_buttons.has("nour") and not hud._char_buttons.has("ziad") and not hud._char_buttons.has("youssef"), "Nour, Ziad and Youssef are off the menu for now")
 	# Winning prize picker in the main menu (default $10,000,000).
 	check(hud._prize_option != null and hud.get_profile().get("win_target", 0) == GameController.WIN_TARGET, "winning prize defaults to $10,000,000")
 	hud._prize_option.select(0)
@@ -99,7 +100,7 @@ func _run() -> void:
 	hud._on_prize_selected(2)
 	expect_eq(hud.get_profile().get("win_target", 0), 10000000, "prize picker returns to $10,000,000")
 	check(hud._win_overlay != null and not hud._win_overlay.visible, "win screen starts hidden")
-	check(hud._char_buttons.has("malek") and hud._char_buttons.has("ziad") and hud._char_buttons.has("farida"), "new characters are selectable")
+	check(hud._char_buttons.has("malek") and hud._char_buttons.has("karim") and hud._char_buttons.has("farida"), "visible characters are selectable")
 	check(hud._help_overlay != null and not hud._help_overlay.visible, "How to Play page starts hidden")
 	hud._on_help_pressed()
 	check(hud._help_overlay.visible, "How to Play opens from the menu")
@@ -130,10 +131,10 @@ func _run() -> void:
 	# Pick a name and a character, then press Play.
 	hud._name_edit.text = "Ace"
 	hud._on_name_changed("Ace")
-	hud._on_character_pressed("youssef")
-	check(hud._player_character == "youssef", "character pick updates the profile")
+	hud._on_character_pressed("karim")
+	check(hud._player_character == "karim", "character pick updates the profile")
 	check(hud.get_profile().get("name", "") == "Ace", "profile keeps the typed name")
-	check(main.room._preview_character != null and main.room._preview_character.get_child_count() > 5, "chosen character shows in the scene during selection")
+	check(main.room._preview_character != null and main.room._preview_character.find_children("*", "MeshInstance3D", true, false).size() > 5, "chosen character shows in the scene during selection")
 	check(hud.get_profile().get("map", "") == "terrace", "profile carries the chosen location")
 	hud._on_play_pressed()
 	check(not hud.is_main_menu_open(), "Play closes the main menu")
@@ -141,8 +142,8 @@ func _run() -> void:
 	check(c.players.size() == 4, "Play starts a 4-seat match")
 	expect_eq(c.win_target, GameController.WIN_TARGET, "match uses the chosen winning prize")
 	expect_eq(c.players[0].name, "Ace", "human seat carries the typed name")
-	expect_eq(c.players[0].accent, Color("9fb6c9"), "human seat uses the chosen character's color")
-	var seen_chars: Array[String] = ["youssef"]
+	expect_eq(c.players[0].accent, Color("6cc58a"), "human seat uses the chosen character's color")
+	var seen_chars: Array[String] = ["karim"]
 	for i in range(1, c.players.size()):
 		var cid: String = c.players[i].character_id
 		check(cid != "" and not seen_chars.has(cid), "bot seat %d uses a different character (%s)" % [i, cid])

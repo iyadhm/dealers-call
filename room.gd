@@ -43,9 +43,16 @@ const FURNITURE_TINTS: Dictionary = {
 ## Which character sits in each bot seat by default (keys match the character
 ## ids in GameController.BOT_ROSTER). set_bot_characters() swaps them per match.
 const DEFAULT_CHARACTER_BY_SEAT: Array[String] = ["", "abdeen", "iyad", "malek", "karim"]
+## Per-character size factor for the whole figure. Abdeen is the smallest,
+## Iyad a bit bigger; the other characters stay 1.0. The factor sits on a child
+## node so the figure root stays free for the folded / eliminated animation.
+const CHARACTER_BODY_SCALE: Dictionary = {
+	"abdeen": 0.86,
+	"iyad": 1.1,
+}
 const CHARACTER_CHAIR_SCALE: Dictionary = {
-	"abdeen": 2.0,
-	"iyad": 1.86,
+	"abdeen": 1.86,
+	"iyad": 2.02,
 	"malek": 2.02,
 	"karim": 2.0,
 	"nour": 1.92,
@@ -710,23 +717,27 @@ func _build_character(parent: Node3D, seat_index: int) -> void:
 
 
 func _build_character_by_id(parent: Node3D, character_id: String) -> void:
+	var figure := Node3D.new()
+	figure.name = "Figure"
+	figure.scale = Vector3.ONE * float(CHARACTER_BODY_SCALE.get(character_id, 1.0))
+	parent.add_child(figure)
 	match character_id:
 		"iyad":
-			_build_iyad(parent)
+			_build_iyad(figure)
 		"malek":
-			_build_malek(parent)
+			_build_malek(figure)
 		"karim":
-			_build_karim(parent)
+			_build_karim(figure)
 		"nour":
-			_build_nour(parent)
+			_build_nour(figure)
 		"farida":
-			_build_farida(parent)
+			_build_farida(figure)
 		"ziad":
-			_build_ziad(parent)
+			_build_ziad(figure)
 		"youssef":
-			_build_youssef(parent)
+			_build_youssef(figure)
 		_:
-			_build_abdeen(parent)
+			_build_abdeen(figure)
 
 
 ## Abdeen: jacket over a hoodie with the hood up, long dark hair brushed
@@ -882,14 +893,14 @@ func _build_malek(p: Node3D) -> void:
 	_add_box(body, "HairBack", Vector3(0.38, 0.18, 0.08), Vector3(0.0, 2.17, 0.17), hair)
 
 
-## Karim: dark skin, blue crewneck pullover, short straight hair with a clean
-## fade, black pants.
+## Karim: dark skin, very dark blue crewneck pullover, short straight hair with
+## a clean fade, black pants.
 func _build_karim(p: Node3D) -> void:
 	var skin := Color("5e3d2b")
 	var skin_dark := Color("4b2f20")
-	var pullover := Color("2b6fd6")
-	var pullover_dark := Color("2258b0")
-	var pullover_hi := Color("3b82e6")
+	var pullover := Color("14213d")
+	var pullover_dark := Color("0e1729")
+	var pullover_hi := Color("24395e")
 	var hair := Color("1a1512")
 	var pants := Color("17181c")
 	var tee := Color("e8e2d2")

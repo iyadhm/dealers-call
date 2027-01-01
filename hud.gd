@@ -1298,6 +1298,8 @@ func _build_main_menu(root: Control) -> void:
 	box.add_child(_char_grid)
 	_char_buttons.clear()
 	for info in GameController.BOT_ROSTER:
+		if not bool(info.get("in_menu", true)):
+			continue
 		var char_id: String = str(info["id"])
 		var btn := _button(str(info["name"]), FS_SMALL, true)
 		btn.name = "Character_%s" % char_id
@@ -2751,7 +2753,7 @@ func apply_settings(settings: Dictionary) -> void:
 			_name_edit.text = _player_name
 	if settings.has("player_character"):
 		var wanted: String = str(settings["player_character"])
-		if not GameController.character_info(wanted).is_empty():
+		if GameController.character_in_menu(wanted):
 			_player_character = wanted
 	if settings.has("map"):
 		var wanted_map: String = str(settings["map"])
