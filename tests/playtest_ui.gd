@@ -189,7 +189,7 @@ func _run() -> void:
 	_ok(hud.is_main_menu_open(), "main menu shows at boot")
 	_ok(not _main.is_dealing() and c.players.is_empty(), "no match runs before Play")
 	_ok(hud._char_grid.get_child_count() == 8, "main menu lists all eight characters")
-	_ok(hud._main_menu_overlay.find_child("Online*", true, false) == null, "no online button is shown yet")
+	_ok(hud._main_menu_overlay.find_child("PlayOnlineButton", true, false) != null, "main menu offers Play Online")
 	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "campus terrace is the default map at boot")
 	_ok(_main.room._preview_character != null, "a character preview stands in the scene at boot")
 	_ok(hud._map_buttons.has("terrace") and hud._map_buttons.has("observatory"), "location picker offers both maps")

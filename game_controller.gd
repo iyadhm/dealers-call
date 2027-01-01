@@ -114,6 +114,14 @@ var _offer_queue: Array[int] = []
 var _takeover_candidates: Array[int] = []
 var _takeover_choices: Dictionary = {}
 var _old_dealer: int = -1
+var _seat_configs: Array[Dictionary] = []
+## Online play: the host runs the rules with third-person text and several
+## human seats; clients only receive snapshots and never run bots. The hook
+## intercepts the local human's actions and routes them through the session.
+var third_person: bool = false
+var action_hook: Callable = Callable()
+var simulate_bots: bool = true
+var _snap_show_key: String = ""
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +133,9 @@ var _old_dealer: int = -1
 ## roster characters as bots. Pass a player_character id and bot_character_ids
 ## (from the main menu) to use any of the eight characters.
 func start_match(seat_total: int, seed_value: int = 0, player_name: String = "You", player_character: String = "", bot_character_ids: Array[String] = []) -> void:
+	third_person = false
+	simulate_bots = true
+	_seat_configs.clear()
 	seat_count = clampi(seat_total, MIN_SEATS, MAX_SEATS)
 	human_name = player_name.strip_edges()
 	if human_name == "":
@@ -161,6 +172,74 @@ func start_match(seat_total: int, seed_value: int = 0, player_name: String = "Yo
 	_start_round()
 
 
+## Starts an online match on the host. seat_configs has one entry per seat:
+## {"name": ..., "character": ..., "human": bool}. Bot seats use the
+## character's own name and style; missing entries fall back to the roster.
+func start_online_match(seat_total: int, seed_value: int, seat_configs: Array[Dictionary]) -> void:
+	third_person = true
+	simulate_bots = true
+	_seat_configs = seat_configs.duplicate(true)
+	seat_count = clampi(seat_total, MIN_SEATS, MAX_SEATS)
+	human_name = "You"
+	human_character_id = ""
+	_bot_ids.clear()
+	if seed_value != 0:
+		rng.seed = seed_value
+	else:
+		rng.randomize()
+	players.clear()
+	for i in range(seat_count):
+		var seat := Seat.new()
+		var cfg: Dictionary = seat_configs[i] if i < seat_configs.size() else {}
+		var info: Dictionary = character_info(str(cfg.get("character", "")))
+		if bool(cfg.get("human", false)):
+			seat.human = true
+			seat.profile = "human"
+			var picked_name: String = str(cfg.get("name", "Player")).strip_edges()
+			if picked_name == "":
+				picked_name = "Player"
+			seat.name = picked_name
+			if not info.is_empty():
+				seat.character_id = str(info["id"])
+				seat.accent = Color(str(info["accent"]))
+			else:
+				seat.accent = Color(DEFAULT_HUMAN_ACCENT)
+			if i == HUMAN_INDEX:
+				human_name = seat.name
+				human_character_id = seat.character_id
+		else:
+			if info.is_empty():
+				info = BOT_ROSTER[mini(maxi(0, i - 1), 3)]
+			seat.name = str(info["name"])
+			seat.character_id = str(info["id"])
+			seat.profile = str(info["profile"])
+			seat.accent = Color(str(info["accent"]))
+			_bot_ids.append(seat.character_id)
+		seat.bankroll = STARTING_BANKROLL
+		players.append(seat)
+	dealer_index = rng.randi_range(0, seat_count - 1)
+	round_number = 0
+	match_winner = -1
+	last_showdown = {}
+	last_round_winner = -1
+	current_offerer = -1
+	pending_offer = {}
+	challengers.clear()
+	_offer_queue.clear()
+	_takeover_candidates.clear()
+	_takeover_choices.clear()
+	human_takeover_choice = ""
+	_old_dealer = -1
+	event_log.clear()
+	phase = ""
+	status_text = "New match: $%s each. First to $%s and a round win takes it." % [
+		format_money(STARTING_BANKROLL), format_money(win_target)
+	]
+	_log(status_text)
+	sfx_requested.emit("shuffle")
+	_start_round()
+
+
 ## Sets the winning prize (win target). The value stays for the next match
 ## and for rematches; nothing changes in a match that is already running.
 func set_win_target(value: int) -> void:
@@ -168,6 +247,12 @@ func set_win_target(value: int) -> void:
 
 
 func start_next_round() -> bool:
+	if action_hook.is_valid():
+		return bool(action_hook.call("next_round", 0))
+	return apply_next_round()
+
+
+func apply_next_round() -> bool:
 	if phase == PHASE_ROUND_END:
 		_start_round()
 		return true
@@ -177,8 +262,10 @@ func start_next_round() -> bool:
 	return false
 
 
-## Rematch: keeps the player's name, character and the bot line-up.
 func _restart_match() -> void:
+	if not _seat_configs.is_empty():
+		start_online_match(seat_count, 0, _seat_configs)
+		return
 	start_match(seat_count, 0, human_name, human_character_id, _bot_ids)
 
 
@@ -261,7 +348,7 @@ func _start_round() -> void:
 
 func _set_dealer_choice_status() -> void:
 	var dealer_name: String = players[dealer_index].name
-	if dealer_index == HUMAN_INDEX:
+	if _is_you(dealer_index):
 		if players[HUMAN_INDEX].doubled:
 			status_text = "Round %d. You are the dealer but already doubled this round. You can only go Out." % round_number
 		else:
@@ -291,34 +378,59 @@ func _next_active_clockwise(from_index: int) -> int:
 # Dealer choice
 # ---------------------------------------------------------------------------
 
-func can_human_double() -> bool:
+func can_seat_double(index: int) -> bool:
 	return (
 		phase == PHASE_DEALER_CHOICE
-		and dealer_index == HUMAN_INDEX
-		and not players[HUMAN_INDEX].eliminated
-		and not players[HUMAN_INDEX].doubled
+		and dealer_index == index
+		and index >= 0 and index < players.size()
+		and not players[index].eliminated
+		and not players[index].doubled
 	)
+
+
+func can_seat_go_out(index: int) -> bool:
+	return (
+		phase == PHASE_DEALER_CHOICE
+		and dealer_index == index
+		and index >= 0 and index < players.size()
+		and not players[index].eliminated
+	)
+
+
+func can_human_double() -> bool:
+	return can_seat_double(HUMAN_INDEX)
 
 
 func can_human_go_out() -> bool:
-	return (
-		phase == PHASE_DEALER_CHOICE
-		and dealer_index == HUMAN_INDEX
-		and not players[HUMAN_INDEX].eliminated
-	)
+	return can_seat_go_out(HUMAN_INDEX)
 
 
 func human_double() -> bool:
-	if not can_human_double():
+	if action_hook.is_valid():
+		return bool(action_hook.call("double", 0))
+	return seat_double(HUMAN_INDEX)
+
+
+func human_go_out() -> bool:
+	if action_hook.is_valid():
+		return bool(action_hook.call("go_out", 0))
+	return seat_go_out(HUMAN_INDEX)
+
+
+func seat_double(index: int) -> bool:
+	if not can_seat_double(index):
 		return false
-	_apply_double(HUMAN_INDEX)
-	_log("You double your bankroll to $%s." % format_money(players[HUMAN_INDEX].bankroll))
+	_apply_double(index)
+	if _is_you(index):
+		_log("You double your bankroll to $%s." % format_money(players[index].bankroll))
+	else:
+		_log("%s doubles their bankroll to $%s." % [players[index].name, format_money(players[index].bankroll)])
 	_begin_offers()
 	return true
 
 
-func human_go_out() -> bool:
-	if not can_human_go_out():
+func seat_go_out(index: int) -> bool:
+	if not can_seat_go_out(index):
 		return false
 	_dealer_go_out()
 	return true
@@ -337,7 +449,7 @@ func _dealer_go_out() -> void:
 	var old_dealer: int = dealer_index
 	var old_seat: Seat = players[old_dealer]
 	old_seat.folded = true
-	if old_dealer == HUMAN_INDEX:
+	if _is_you(old_dealer):
 		_log("You go Out as dealer and fold for this round.")
 	else:
 		_log("%s goes Out as dealer and folds for this round." % old_seat.name)
@@ -373,6 +485,8 @@ func _open_takeover(old_dealer: int) -> void:
 
 func _takeover_status() -> String:
 	var old_name: String = players[_old_dealer].name
+	if third_person:
+		return "%s went Out. Remaining players are choosing whether to take the dealer role or fold." % old_name
 	if can_human_takeover():
 		return "%s went Out. Remaining players decide together — choose Take Dealer (same cards) or Fold." % old_name
 	if human_takeover_choice != "":
@@ -380,31 +494,51 @@ func _takeover_status() -> String:
 	return "%s went Out. Remaining players are choosing whether to take the dealer role or fold." % old_name
 
 
-func can_human_takeover() -> bool:
+func can_seat_takeover(index: int) -> bool:
 	return (
 		phase == PHASE_TAKEOVER
-		and _takeover_candidates.has(HUMAN_INDEX)
-		and not _takeover_choices.has(HUMAN_INDEX)
+		and _takeover_candidates.has(index)
+		and not _takeover_choices.has(index)
 	)
 
 
+func can_human_takeover() -> bool:
+	return can_seat_takeover(HUMAN_INDEX)
+
+
 func human_take_dealer() -> bool:
-	if not can_human_takeover():
-		return false
-	_commit_takeover(HUMAN_INDEX, "take")
-	return true
+	if action_hook.is_valid():
+		return bool(action_hook.call("take_dealer", 0))
+	return seat_take_dealer(HUMAN_INDEX)
 
 
 func human_decline_takeover() -> bool:
-	if not can_human_takeover():
+	if action_hook.is_valid():
+		return bool(action_hook.call("decline_takeover", 0))
+	return seat_decline_takeover(HUMAN_INDEX)
+
+
+func seat_take_dealer(index: int) -> bool:
+	if not can_seat_takeover(index):
 		return false
-	_commit_takeover(HUMAN_INDEX, "fold")
+	_commit_takeover(index, "take")
 	return true
+
+
+func seat_decline_takeover(index: int) -> bool:
+	if not can_seat_takeover(index):
+		return false
+	_commit_takeover(index, "fold")
+	return true
+
+
+func takeover_choice_for(index: int) -> String:
+	return str(_takeover_choices.get(index, ""))
 
 
 func _commit_takeover(index: int, choice: String) -> void:
 	_takeover_choices[index] = choice
-	if index == HUMAN_INDEX:
+	if _is_you(index):
 		human_takeover_choice = choice
 	if _takeover_choices.size() >= _takeover_candidates.size():
 		_resolve_takeover()
@@ -480,7 +614,7 @@ func _advance_offerer() -> void:
 			continue
 		current_offerer = next_index
 		phase = PHASE_OFFERS
-		if next_index == HUMAN_INDEX:
+		if _is_you(next_index):
 			status_text = "Your turn. Request a deal from %s, or challenge or fold." % players[dealer_index].name
 		else:
 			status_text = "%s is deciding whether to ask %s for a deal, challenge, or fold." % [
@@ -500,14 +634,18 @@ func deal_requests_remaining(index: int) -> int:
 
 ## True when the human may make a new request, or change a refused one while
 ## requests remain. After MAX_DEAL_REQUESTS the human must challenge or fold.
-func can_human_offer() -> bool:
-	if players.is_empty() or current_offerer != HUMAN_INDEX:
+func can_seat_offer(index: int) -> bool:
+	if players.is_empty() or index < 0 or index >= players.size() or current_offerer != index:
 		return false
 	if phase == PHASE_OFFERS:
 		return true
 	if phase == PHASE_CHALLENGE_DECISION:
-		return players[HUMAN_INDEX].deal_requests < MAX_DEAL_REQUESTS
+		return players[index].deal_requests < MAX_DEAL_REQUESTS
 	return false
+
+
+func can_human_offer() -> bool:
+	return can_seat_offer(HUMAN_INDEX)
 
 
 func max_human_offer() -> int:
@@ -517,11 +655,17 @@ func max_human_offer() -> int:
 
 
 func human_request_offer(amount: int) -> bool:
-	if not can_human_offer():
+	if action_hook.is_valid():
+		return bool(action_hook.call("request_offer", amount))
+	return seat_request_offer(HUMAN_INDEX, amount)
+
+
+func seat_request_offer(index: int, amount: int) -> bool:
+	if not can_seat_offer(index):
 		return false
-	if players[dealer_index].bankroll <= 0:
+	if dealer_index < 0 or dealer_index >= players.size() or players[dealer_index].bankroll <= 0:
 		return false
-	_request_offer(HUMAN_INDEX, amount)
+	_request_offer(index, amount)
 	return true
 
 
@@ -535,10 +679,10 @@ func _request_offer(offerer_index: int, amount: int) -> void:
 	phase = PHASE_OFFER_RESPONSE
 	var offerer_name: String = offerer_seat.name
 	var request_note: String = "request %d of %d" % [offerer_seat.deal_requests, MAX_DEAL_REQUESTS]
-	if offerer_index == HUMAN_INDEX:
+	if _is_you(offerer_index):
 		_log("You ask %s for $%s to fold (%s)." % [dealer_seat.name, format_money(safe_amount), request_note])
 		status_text = "You ask %s for $%s to fold (%s). They are considering." % [dealer_seat.name, format_money(safe_amount), request_note]
-	elif dealer_index == HUMAN_INDEX:
+	elif _is_you(dealer_index):
 		_log("%s asks you for $%s to fold (%s)." % [offerer_name, format_money(safe_amount), request_note])
 		status_text = "%s asks you for $%s to fold (%s). Accept the deal or refuse." % [offerer_name, format_money(safe_amount), request_note]
 	else:
@@ -550,12 +694,22 @@ func _request_offer(offerer_index: int, amount: int) -> void:
 	state_changed.emit()
 
 
+func can_seat_respond_offer(index: int) -> bool:
+	return phase == PHASE_OFFER_RESPONSE and dealer_index == index and not pending_offer.is_empty()
+
+
 func can_human_respond_offer() -> bool:
-	return phase == PHASE_OFFER_RESPONSE and dealer_index == HUMAN_INDEX and not pending_offer.is_empty()
+	return can_seat_respond_offer(HUMAN_INDEX)
 
 
 func human_respond_offer(accept: bool) -> bool:
-	if not can_human_respond_offer():
+	if action_hook.is_valid():
+		return bool(action_hook.call("respond_offer", 1 if accept else 0))
+	return seat_respond_offer(HUMAN_INDEX, accept)
+
+
+func seat_respond_offer(index: int, accept: bool) -> bool:
+	if not can_seat_respond_offer(index):
 		return false
 	_respond_to_offer(accept)
 	return true
@@ -578,7 +732,7 @@ func _respond_to_offer(accept: bool) -> void:
 		offerer_seat.folded = true
 		pending_offer = {}
 		sfx_requested.emit("accept")
-		if dealer_index == HUMAN_INDEX:
+		if _is_you(dealer_index):
 			_log("You accept %s's offer: you pay $%s and %s folds." % [offerer_seat.name, format_money(amount), offerer_seat.name])
 		else:
 			_log("%s accepts %s's offer: $%s changes hands and %s folds." % [dealer_seat.name, offerer_seat.name, format_money(amount), offerer_seat.name])
@@ -600,10 +754,10 @@ func _respond_to_offer(accept: bool) -> void:
 		status_text = "%s can no longer cover $%s, so the offer is off. %s %s." % [
 			dealer_seat.name, format_money(amount), offerer_seat.name, _challenge_decision_tail(offerer_remaining)
 		]
-	elif dealer_index == HUMAN_INDEX:
+	elif _is_you(dealer_index):
 		_log("You refuse %s's offer." % offerer_seat.name)
 		status_text = "You refuse %s's offer. They %s." % [offerer_seat.name, _challenge_decision_tail(offerer_remaining)]
-	elif offerer == HUMAN_INDEX:
+	elif _is_you(offerer):
 		_log("%s refuses your $%s offer." % [dealer_seat.name, format_money(amount)])
 		status_text = "%s refuses your $%s offer. You %s." % [dealer_seat.name, format_money(amount), _challenge_decision_tail(offerer_remaining)]
 	else:
@@ -636,30 +790,46 @@ func _handle_dealer_bankrupt() -> void:
 # Challenge commitment and folding
 # ---------------------------------------------------------------------------
 
-func can_human_challenge_or_fold() -> bool:
+func can_seat_challenge_or_fold(index: int) -> bool:
 	if phase == PHASE_OFFERS or phase == PHASE_CHALLENGE_DECISION:
-		return current_offerer == HUMAN_INDEX
+		return current_offerer == index
 	return false
 
 
+func can_human_challenge_or_fold() -> bool:
+	return can_seat_challenge_or_fold(HUMAN_INDEX)
+
+
 func human_challenge() -> bool:
-	if not can_human_challenge_or_fold():
-		return false
-	_challenge(HUMAN_INDEX)
-	return true
+	if action_hook.is_valid():
+		return bool(action_hook.call("challenge", 0))
+	return seat_challenge(HUMAN_INDEX)
 
 
 func human_fold() -> bool:
-	if not can_human_challenge_or_fold():
+	if action_hook.is_valid():
+		return bool(action_hook.call("fold", 0))
+	return seat_fold(HUMAN_INDEX)
+
+
+func seat_challenge(index: int) -> bool:
+	if not can_seat_challenge_or_fold(index):
 		return false
-	_fold(HUMAN_INDEX)
+	_challenge(index)
+	return true
+
+
+func seat_fold(index: int) -> bool:
+	if not can_seat_challenge_or_fold(index):
+		return false
+	_fold(index)
 	return true
 
 
 func _challenge(index: int) -> void:
 	if not challengers.has(index):
 		challengers.append(index)
-	if index == HUMAN_INDEX:
+	if _is_you(index):
 		_log("You lock in your decision.")
 	else:
 		_log("%s locks in a decision." % players[index].name)
@@ -669,7 +839,7 @@ func _challenge(index: int) -> void:
 func _fold(index: int) -> void:
 	var seat: Seat = players[index]
 	seat.folded = true
-	if index == HUMAN_INDEX:
+	if _is_you(index):
 		_log("You fold.")
 	else:
 		_log("%s folds." % seat.name)
@@ -927,19 +1097,21 @@ func _round_end_status(result: Dictionary) -> String:
 # ---------------------------------------------------------------------------
 
 func pending_bot_index() -> int:
+	if not simulate_bots:
+		return -1
 	match phase:
 		PHASE_DEALER_CHOICE:
-			if dealer_index != HUMAN_INDEX and dealer_index >= 0 and not players[dealer_index].eliminated:
+			if dealer_index >= 0 and dealer_index < players.size() and not players[dealer_index].human and not players[dealer_index].eliminated:
 				return dealer_index
 		PHASE_TAKEOVER:
 			for idx in _takeover_candidates:
-				if idx != HUMAN_INDEX and not _takeover_choices.has(idx):
+				if idx >= 0 and idx < players.size() and not players[idx].human and not _takeover_choices.has(idx):
 					return idx
 		PHASE_OFFERS, PHASE_CHALLENGE_DECISION:
-			if current_offerer >= 0 and current_offerer != HUMAN_INDEX:
+			if current_offerer >= 0 and current_offerer < players.size() and not players[current_offerer].human:
 				return current_offerer
 		PHASE_OFFER_RESPONSE:
-			if dealer_index != HUMAN_INDEX and not pending_offer.is_empty():
+			if dealer_index >= 0 and dealer_index < players.size() and not players[dealer_index].human and not pending_offer.is_empty():
 				return dealer_index
 	return -1
 
@@ -1001,6 +1173,287 @@ func advance_bot_action() -> bool:
 				_fold(idx)
 			return true
 	return false
+
+
+# ---------------------------------------------------------------------------
+# Online seats: host applies remote human actions, clients apply snapshots
+# ---------------------------------------------------------------------------
+
+## True only for the local single-player human, where text says "You".
+func _is_you(index: int) -> bool:
+	return (not third_person) and index == HUMAN_INDEX
+
+
+## Empties the table (used when entering an online room from the main menu).
+func clear_state() -> void:
+	players.clear()
+	seat_count = 0
+	dealer_index = -1
+	round_number = 0
+	phase = ""
+	current_offerer = -1
+	pending_offer = {}
+	challengers.clear()
+	last_showdown = {}
+	last_round_winner = -1
+	match_winner = -1
+	status_text = ""
+	event_log.clear()
+	_takeover_candidates.clear()
+	_takeover_choices.clear()
+	_offer_queue.clear()
+	human_takeover_choice = ""
+	_snap_show_key = ""
+
+
+## Host side: applies one action for any human seat (local or remote).
+func apply_seat_action(index: int, action: String, arg: int = 0) -> bool:
+	if index < 0 or index >= players.size():
+		return false
+	match action:
+		"double":
+			return seat_double(index)
+		"go_out":
+			return seat_go_out(index)
+		"take_dealer":
+			return seat_take_dealer(index)
+		"decline_takeover":
+			return seat_decline_takeover(index)
+		"request_offer":
+			return seat_request_offer(index, arg)
+		"respond_offer":
+			return seat_respond_offer(index, arg != 0)
+		"challenge":
+			return seat_challenge(index)
+		"fold":
+			return seat_fold(index)
+	return false
+
+
+## Host side: lets a seat switch between human control and bot control when a
+## player leaves or comes back.
+func set_seat_human(index: int, value: bool) -> void:
+	if index <= HUMAN_INDEX or index >= players.size():
+		return
+	var was_human: bool = players[index].human
+	players[index].human = value
+	if was_human == value:
+		return
+	if value:
+		_log("%s is back at the table." % players[index].name)
+	else:
+		_log("%s left the table; a bot takes the seat." % players[index].name)
+
+
+## Host side: builds what one seat may see. Other hands are sent as zeroes
+## (face-down placeholders) until they are revealed at showdown.
+func get_snapshot(view_seat: int) -> Dictionary:
+	var n: int = players.size()
+	var seats: Array = []
+	for i in range(n):
+		var s: Seat = players[i]
+		var hand: Array = []
+		var open: bool = i == view_seat or is_player_revealed(i)
+		for card in s.hand:
+			hand.append(int(card) if open else 0)
+		seats.append({
+			"name": s.name,
+			"character_id": s.character_id,
+			"bankroll": s.bankroll,
+			"hand": hand,
+			"folded": s.folded,
+			"doubled": s.doubled,
+			"deal_requests": s.deal_requests,
+			"last_request_amount": s.last_request_amount,
+			"eliminated": s.eliminated,
+			"human": s.human,
+			"profile": s.profile,
+			"accent": s.accent.to_html(false),
+		})
+	var safe_view: int = clampi(view_seat, 0, maxi(0, n - 1))
+	return {
+		"v": 1,
+		"seat_count": seat_count,
+		"view_seat": view_seat,
+		"players": seats,
+		"dealer_index": dealer_index,
+		"round_number": round_number,
+		"phase": phase,
+		"current_offerer": current_offerer,
+		"pending_offer": pending_offer.duplicate(),
+		"challengers": challengers.duplicate(),
+		"last_showdown": last_showdown.duplicate(true),
+		"last_round_winner": last_round_winner,
+		"match_winner": match_winner,
+		"win_target": win_target,
+		"status_text": status_text,
+		"event_log": event_log.duplicate(),
+		"takeover_candidates": _takeover_candidates.duplicate(),
+		"takeover_choice": str(_takeover_choices.get(view_seat, "")),
+		"human_name": players[safe_view].name if n > 0 else "Player",
+		"human_character_id": players[safe_view].character_id if n > 0 else "",
+	}
+
+
+func _unrotate(index: int, n: int, r: int) -> int:
+	if index < 0 or n <= 0:
+		return -1
+	return posmod(index - r, n)
+
+
+func _int_array(values: Variant) -> Array:
+	var out: Array = []
+	if values is Array:
+		for v in values:
+			out.append(int(v))
+	return out
+
+
+func _unrotate_showdown(raw: Dictionary, n: int, r: int) -> Dictionary:
+	if raw.is_empty():
+		return {}
+	var out: Dictionary = raw.duplicate(true)
+	out["dealer_index"] = _unrotate(int(out.get("dealer_index", -1)), n, r)
+	out["round_winner"] = _unrotate(int(out.get("round_winner", -1)), n, r)
+	out["next_dealer"] = _unrotate(int(out.get("next_dealer", -1)), n, r)
+	out["strongest"] = _unrotate(int(out.get("strongest", -1)), n, r)
+	var eliminated: Array = []
+	for e in out.get("eliminated", []):
+		eliminated.append(_unrotate(int(e), n, r))
+	out["eliminated"] = eliminated
+	var entries_out: Array = []
+	for entry_variant in out.get("entries", []):
+		var entry: Dictionary = entry_variant
+		entry["player_index"] = _unrotate(int(entry.get("player_index", -1)), n, r)
+		entry["score"] = _int_array(entry.get("score", []))
+		entry["hand"] = _int_array(entry.get("hand", []))
+		entry["old_bankroll"] = int(entry.get("old_bankroll", 0))
+		entry["new_bankroll"] = int(entry.get("new_bankroll", 0))
+		entries_out.append(entry)
+	out["entries"] = entries_out
+	out["dealer_hand"] = _int_array(out.get("dealer_hand", []))
+	out["dealer_score"] = _int_array(out.get("dealer_score", []))
+	out["dealer_bankroll_before"] = int(out.get("dealer_bankroll_before", 0))
+	out["dealer_bankroll_after"] = int(out.get("dealer_bankroll_after", 0))
+	out["tied_count"] = int(out.get("tied_count", 0))
+	out["win_count"] = int(out.get("win_count", 0))
+	out["lose_count"] = int(out.get("lose_count", 0))
+	return out
+
+
+## Client side: replaces the local state with a snapshot from the host, rotated
+## so the viewer's own seat is index 0 (the presentation always draws the local
+## player at seat 0). Emits the same signals the local engine emits.
+func apply_snapshot(snap: Dictionary) -> void:
+	var raw_players: Array = snap.get("players", [])
+	var n: int = raw_players.size()
+	if n == 0:
+		return
+	var r: int = clampi(int(snap.get("view_seat", 0)), 0, n - 1)
+	var old_bankrolls: Array[int] = []
+	for old_seat in players:
+		old_bankrolls.append(old_seat.bankroll)
+	var had_players: bool = players.size() == n
+	var prev_round: int = round_number
+	var prev_phase: String = phase
+	var prev_show_key: String = _snap_show_key
+	var prev_winner: int = match_winner
+	var prev_dealer: int = dealer_index
+
+	var new_players: Array[Seat] = []
+	for i in range(n):
+		var src: Dictionary = raw_players[(r + i) % n]
+		var seat := Seat.new()
+		seat.name = str(src.get("name", "Player"))
+		seat.character_id = str(src.get("character_id", ""))
+		seat.bankroll = int(src.get("bankroll", 0))
+		seat.hand.clear()
+		for card in src.get("hand", []):
+			seat.hand.append(int(card))
+		seat.folded = bool(src.get("folded", false))
+		seat.doubled = bool(src.get("doubled", false))
+		seat.deal_requests = int(src.get("deal_requests", 0))
+		seat.last_request_amount = int(src.get("last_request_amount", 0))
+		seat.eliminated = bool(src.get("eliminated", false))
+		seat.human = bool(src.get("human", false))
+		seat.profile = str(src.get("profile", "bold"))
+		seat.accent = Color(str(src.get("accent", "4f9fe0")))
+		new_players.append(seat)
+	new_players[0].human = true
+
+	players = new_players
+	seat_count = int(snap.get("seat_count", n))
+	dealer_index = _unrotate(int(snap.get("dealer_index", -1)), n, r)
+	round_number = int(snap.get("round_number", round_number))
+	phase = str(snap.get("phase", ""))
+	current_offerer = _unrotate(int(snap.get("current_offerer", -1)), n, r)
+	pending_offer = {}
+	var raw_offer: Dictionary = snap.get("pending_offer", {})
+	if not raw_offer.is_empty():
+		pending_offer = {
+			"offerer": _unrotate(int(raw_offer.get("offerer", -1)), n, r),
+			"amount": int(raw_offer.get("amount", 0)),
+		}
+	challengers.clear()
+	for c in snap.get("challengers", []):
+		challengers.append(_unrotate(int(c), n, r))
+	last_showdown = _unrotate_showdown(snap.get("last_showdown", {}), n, r)
+	last_round_winner = _unrotate(int(snap.get("last_round_winner", -1)), n, r)
+	match_winner = _unrotate(int(snap.get("match_winner", -1)), n, r)
+	win_target = int(snap.get("win_target", win_target))
+	status_text = str(snap.get("status_text", ""))
+	event_log.clear()
+	for line in snap.get("event_log", []):
+		event_log.append(str(line))
+	_takeover_candidates.clear()
+	for c in snap.get("takeover_candidates", []):
+		_takeover_candidates.append(_unrotate(int(c), n, r))
+	_takeover_choices.clear()
+	human_takeover_choice = str(snap.get("takeover_choice", ""))
+	human_name = str(snap.get("human_name", players[0].name))
+	human_character_id = str(snap.get("human_character_id", ""))
+	third_person = true
+	simulate_bots = false
+
+	# Showdown hands become public once revealed.
+	if not last_showdown.is_empty():
+		var d_idx: int = int(last_showdown.get("dealer_index", -1))
+		if d_idx >= 0 and d_idx < n:
+			var d_hand: Array = last_showdown.get("dealer_hand", [])
+			if not d_hand.is_empty():
+				players[d_idx].hand.clear()
+				for card in d_hand:
+					players[d_idx].hand.append(int(card))
+		for entry_variant in last_showdown.get("entries", []):
+			var entry: Dictionary = entry_variant
+			var e_idx: int = int(entry.get("player_index", -1))
+			if e_idx >= 0 and e_idx < n:
+				var e_hand: Array = entry.get("hand", [])
+				players[e_idx].hand.clear()
+				for card in e_hand:
+					players[e_idx].hand.append(int(card))
+
+	if had_players:
+		for i in range(mini(old_bankrolls.size(), players.size())):
+			if old_bankrolls[i] != players[i].bankroll:
+				bankroll_changed.emit(i, old_bankrolls[i], players[i].bankroll, "sync")
+
+	var show_key: String = JSON.stringify(last_showdown)
+	_snap_show_key = show_key
+	var round_started: bool = round_number != prev_round
+	if round_started:
+		cards_dealt.emit()
+	var new_showdown: bool = not last_showdown.is_empty() and show_key != prev_show_key
+	if new_showdown:
+		showdown_revealed.emit(last_showdown)
+		round_ended.emit(last_showdown)
+	elif (phase == PHASE_ROUND_END or phase == PHASE_GAME_OVER) and prev_phase != phase and not last_showdown.is_empty():
+		round_ended.emit(last_showdown)
+	if match_winner >= 0 and prev_winner < 0:
+		game_ended.emit(match_winner)
+	if dealer_index != prev_dealer and prev_dealer >= 0 and prev_dealer < n and not round_started:
+		dealer_changed.emit(prev_dealer, dealer_index)
+	state_changed.emit()
 
 
 # ---------------------------------------------------------------------------

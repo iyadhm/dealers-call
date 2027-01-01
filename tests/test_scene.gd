@@ -105,7 +105,12 @@ func _run() -> void:
 	check(hud._help_overlay.visible, "How to Play opens from the menu")
 	hud._on_close_help_pressed()
 	check(not hud._help_overlay.visible, "How to Play closes again")
-	check(hud._main_menu_overlay.find_child("Online*", true, false) == null, "no online button is shown yet")
+	check(hud._main_menu_overlay.find_child("PlayOnlineButton", true, false) != null, "main menu offers Play Online")
+	hud._on_play_online_pressed()
+	check(hud.is_online_lobby_open(), "Play Online opens the lobby panel")
+	check(hud._online_create_btn.visible and hud._online_join_btn.visible, "lobby offers Create Room and Join Room")
+	hud.close_online_lobby()
+	check(not hud.is_online_lobby_open(), "lobby panel closes again")
 	# Location picker: Campus Terrace is the default map and Observatory swaps live.
 	check(hud._map_buttons.has("terrace") and hud._map_buttons.has("observatory"), "main menu offers both locations")
 	expect_eq(main.current_map_id, "terrace", "campus terrace is the default map")

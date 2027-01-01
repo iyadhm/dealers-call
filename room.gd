@@ -779,7 +779,9 @@ func _build_abdeen(p: Node3D) -> void:
 	_add_box(p, "GoateeTip", Vector3(0.06, 0.05, 0.04), Vector3(0.0, 1.79, -0.19), goatee)
 
 
-## Iyad: shorter, tanned, curly-wavy hair, open shirt over a white tee.
+## Iyad: short, tanned, tiny curls at the temples; a green jacket with the
+## hood up, a dark green hoodie under it, a black cap worn UNDER the hood
+## (only the brim peeks out), and black pants.
 func _build_iyad(p: Node3D) -> void:
 	var body := Node3D.new()
 	body.name = "Body"
@@ -789,29 +791,35 @@ func _build_iyad(p: Node3D) -> void:
 	var skin_dark := Color("b98f6d")
 	var curls := Color("4a3324")
 	var curls_hi := Color("5c4130")
-	var shirt := Color("b9c9a8")
-	var shirt_dark := Color("9fb08e")
-	var tee := Color("f0e8d6")
-	var jeans := Color("3a4a63")
+	var jacket := Color("2f7a3e")
+	var jacket_dark := Color("225c2f")
+	var hoodie := Color("1d3b29")
+	var hood := Color("2f7a3e")
+	var hood_dark := Color("225c2f")
+	var cap := Color("17181c")
+	var cap_dark := Color("0e0f12")
+	var pants := Color("17181c")
+	var string_col := Color("e8e2d2")
 	for side in [-1.0, 1.0]:
-		_add_box(body, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), jeans)
-		_add_box_r(body, "UpperArm", Vector3(0.20, 0.46, 0.24), Vector3(0.42 * side, 1.42, 0.0), shirt, Vector3(0.0, 0.0, 8.0 * side))
-		_add_box_r(body, "Forearm", Vector3(0.19, 0.42, 0.22), Vector3(0.43 * side, 0.99, -0.11), skin, Vector3(32.0, 0.0, 0.0))
-		_add_box(body, "SleeveCuff", Vector3(0.21, 0.10, 0.25), Vector3(0.42 * side, 1.21, -0.03), shirt_dark)
+		_add_box(body, "Thigh", Vector3(0.22, 0.22, 0.58), Vector3(0.17 * side, 0.62, -0.10), pants)
+		_add_box_r(body, "UpperArm", Vector3(0.20, 0.46, 0.24), Vector3(0.42 * side, 1.42, 0.0), jacket, Vector3(0.0, 0.0, 8.0 * side))
+		_add_box_r(body, "Forearm", Vector3(0.19, 0.42, 0.22), Vector3(0.43 * side, 0.99, -0.11), jacket_dark, Vector3(32.0, 0.0, 0.0))
+		_add_box(body, "Cuff", Vector3(0.21, 0.08, 0.25), Vector3(0.43 * side, 0.85, -0.22), hoodie)
 		_add_box(body, "Hand", Vector3(0.15, 0.14, 0.16), Vector3(0.43 * side, 0.79, -0.31), skin_dark)
 		_add_box(body, "Ear", Vector3(0.05, 0.10, 0.10), Vector3(0.215 * side, 2.02, 0.0), skin_dark)
 		_add_box(body, "Eye", Vector3(0.055, 0.06, 0.03), Vector3(0.09 * side, 2.07, -0.20), Color("1b1a1c"))
 		_add_box(body, "Brow", Vector3(0.11, 0.03, 0.03), Vector3(0.09 * side, 2.135, -0.205), curls)
-		_add_box(body, "CurlSide", Vector3(0.12, 0.16, 0.20), Vector3(0.215 * side, 2.20, 0.0), curls)
-		_add_box(body, "CurlSideBack", Vector3(0.11, 0.12, 0.16), Vector3(0.20 * side, 2.10, 0.12), curls_hi)
-		_add_box(body, "CurlTopFront", Vector3(0.14, 0.11, 0.14), Vector3(0.11 * side, 2.30, -0.13), curls_hi)
-		_add_box(body, "CollarSide", Vector3(0.16, 0.10, 0.06), Vector3(0.15 * side, 1.66, -0.17), shirt_dark)
-	_add_box(body, "Torso", Vector3(0.56, 0.84, 0.34), Vector3(0.0, 1.28, 0.02), tee)
-	_add_box(body, "ShirtFrontL", Vector3(0.19, 0.86, 0.06), Vector3(-0.205, 1.28, -0.165), shirt)
-	_add_box(body, "ShirtFrontR", Vector3(0.19, 0.86, 0.06), Vector3(0.205, 1.28, -0.165), shirt)
-	_add_box(body, "ShirtBack", Vector3(0.58, 0.86, 0.08), Vector3(0.0, 1.28, 0.19), shirt)
-	_add_box(body, "ShirtHem", Vector3(0.58, 0.10, 0.40), Vector3(0.0, 0.88, 0.02), shirt_dark)
-	_add_box(body, "Pocket", Vector3(0.10, 0.10, 0.03), Vector3(0.19, 1.40, -0.20), shirt_dark)
+		_add_box(body, "CurlPeek", Vector3(0.05, 0.07, 0.05), Vector3(0.16 * side, 2.13, -0.175), curls_hi)
+		_add_box(body, "HoodSide", Vector3(0.10, 0.52, 0.54), Vector3(0.255 * side, 2.02, 0.03), hood)
+		_add_box(body, "CollarSide", Vector3(0.12, 0.14, 0.09), Vector3(0.19 * side, 1.66, -0.15), hoodie)
+		_add_box(body, "Lapel", Vector3(0.10, 0.40, 0.04), Vector3(0.19 * side, 1.46, -0.19), jacket_dark)
+		_add_box(body, "Drawstring", Vector3(0.025, 0.22, 0.03), Vector3(0.05 * side, 1.50, -0.205), string_col)
+	_add_box(body, "Torso", Vector3(0.58, 0.86, 0.36), Vector3(0.0, 1.28, 0.02), hoodie)
+	_add_box(body, "Kangaroo", Vector3(0.34, 0.16, 0.05), Vector3(0.0, 1.06, -0.18), hood_dark)
+	_add_box(body, "JacketBack", Vector3(0.70, 0.88, 0.18), Vector3(0.0, 1.28, 0.14), jacket)
+	_add_box(body, "JacketFrontL", Vector3(0.17, 0.86, 0.06), Vector3(-0.24, 1.28, -0.17), jacket)
+	_add_box(body, "JacketFrontR", Vector3(0.17, 0.86, 0.06), Vector3(0.24, 1.28, -0.17), jacket)
+	_add_box(body, "JacketHem", Vector3(0.72, 0.08, 0.40), Vector3(0.0, 0.86, 0.02), jacket_dark)
 	_add_box(body, "Neck", Vector3(0.16, 0.14, 0.16), Vector3(0.0, 1.78, 0.0), skin)
 	_add_box(body, "Head", Vector3(0.38, 0.38, 0.36), Vector3(0.0, 2.05, 0.0), skin)
 	_add_box(body, "Jaw", Vector3(0.31, 0.14, 0.32), Vector3(0.0, 1.88, -0.02), skin)
@@ -820,13 +828,15 @@ func _build_iyad(p: Node3D) -> void:
 	_add_box(body, "CheekR", Vector3(0.05, 0.10, 0.18), Vector3(0.175, 1.98, -0.06), skin)
 	_add_box(body, "Nose", Vector3(0.065, 0.12, 0.10), Vector3(0.0, 2.01, -0.215), skin_dark)
 	_add_box(body, "Smile", Vector3(0.13, 0.03, 0.03), Vector3(0.0, 1.935, -0.195), Color("7c4a3a"))
-	_add_box(body, "HairTop", Vector3(0.46, 0.14, 0.44), Vector3(0.0, 2.31, 0.03), curls)
-	_add_box(body, "CurlA", Vector3(0.16, 0.14, 0.16), Vector3(-0.14, 2.36, -0.06), curls_hi)
-	_add_box(body, "CurlB", Vector3(0.15, 0.13, 0.15), Vector3(0.02, 2.38, -0.10), curls)
-	_add_box(body, "CurlC", Vector3(0.14, 0.13, 0.15), Vector3(0.15, 2.35, -0.02), curls_hi)
-	_add_box(body, "CurlD", Vector3(0.14, 0.12, 0.14), Vector3(-0.02, 2.36, 0.14), curls)
-	_add_box(body, "CurlE", Vector3(0.13, 0.12, 0.14), Vector3(-0.17, 2.31, 0.12), curls_hi)
-	_add_box(body, "Fringe", Vector3(0.30, 0.07, 0.06), Vector3(0.0, 2.235, -0.17), curls)
+	_add_box(body, "HoodTop", Vector3(0.58, 0.18, 0.56), Vector3(0.0, 2.31, 0.04), hood)
+	_add_box(body, "HoodBack", Vector3(0.56, 0.50, 0.14), Vector3(0.0, 2.03, 0.25), hood)
+	_add_box(body, "HoodPeak", Vector3(0.32, 0.14, 0.28), Vector3(0.0, 2.35, 0.19), hood_dark)
+	_add_box(body, "HoodRimTop", Vector3(0.42, 0.09, 0.12), Vector3(0.0, 2.245, -0.245), hood_dark)
+	_add_box(body, "HoodPlate", Vector3(0.44, 0.10, 0.18), Vector3(0.0, 2.27, 0.02), hood)
+	# Black cap worn inside the hood: the dome hides under the hood top, and
+	# the brim sticks out just below the hood rim, over the forehead.
+	_add_box(body, "CapDome", Vector3(0.40, 0.10, 0.40), Vector3(0.0, 2.23, -0.01), cap)
+	_add_box(body, "CapBrim", Vector3(0.36, 0.035, 0.20), Vector3(0.0, 2.17, -0.24), cap_dark)
 
 
 ## Malek: dark skin, blue hoodie with the hood down, short black hair,

@@ -68,6 +68,9 @@ const DEFAULT_SETTINGS: Dictionary = {
 }
 
 var controller: GameController
+var online_session: OnlineSession = null
+## Tests inject an in-memory relay here; the game always uses Supabase Relay.
+var online_relay_override: Relay = null
 var room: Node3D
 var current_map_id: String = ""
 var view: Node3D
@@ -118,6 +121,10 @@ func _ready() -> void:
 	hud.quit_requested.connect(_on_quit_requested)
 	hud.map_changed.connect(_on_map_changed)
 	hud.character_preview_requested.connect(_on_character_preview_requested)
+	hud.online_create_requested.connect(_on_online_create_requested)
+	hud.online_join_requested.connect(_on_online_join_requested)
+	hud.online_start_requested.connect(_on_online_start_requested)
+	hud.online_leave_requested.connect(_on_online_leave_requested)
 	hud.apply_settings(_settings)
 
 	_connect_controller()
@@ -141,7 +148,9 @@ func _exit_tree() -> void:
 		_dealer_marker_tween = null
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if online_session != null:
+		online_session.update(delta)
 	_sync_card_camera()
 	_update_hud_world_overlays()
 
@@ -292,6 +301,7 @@ func _sync_main_menu_preview() -> void:
 ## Main menu / in-game menu Play: start a match with the chosen name,
 ## character, location and table size. Bots come from the other seven characters.
 func _on_start_game_requested(profile: Dictionary) -> void:
+	_leave_online()
 	var player_name: String = str(profile.get("name", _settings.get("player_name", "Player"))).strip_edges()
 	if player_name == "":
 		player_name = "Player"
@@ -338,6 +348,9 @@ func _pick_bot_ids(seats: int, human_character: String) -> Array[String]:
 
 
 func _on_leave_to_main_menu() -> void:
+	_leave_online()
+	if hud != null:
+		hud.close_online_lobby()
 	if _bot_timer != null:
 		_bot_timer.stop()
 	if _dealing_active or _showdown_animating:
@@ -1384,6 +1397,10 @@ func _sync_room_visuals() -> void:
 func _maybe_schedule_bot() -> void:
 	if controller == null or _bot_timer == null:
 		return
+	# Only the host runs bots. A client just draws what the host sends.
+	if online_session != null and not online_session.is_host:
+		_bot_timer.stop()
+		return
 	if _dealing_active or _showdown_animating or (hud != null and hud.is_main_menu_open()):
 		_bot_timer.stop()
 		return
@@ -1413,12 +1430,134 @@ func _bot_delay_for_phase() -> float:
 
 func _on_bot_timer_timeout() -> void:
 	_bot_timer.stop()
+	if online_session != null and not online_session.is_host:
+		return
 	if _dealing_active or _showdown_animating or (hud != null and hud.is_main_menu_open()):
 		return
 	if controller != null and controller.has_pending_bot_action():
 		controller.advance_bot_action()
 	if not _dealing_active and not _showdown_animating and controller != null and controller.has_pending_bot_action() and _bot_timer.is_stopped():
 		_bot_timer.start(_bot_delay_for_phase())
+
+
+# ---------------------------------------------------------------------------
+# Online play (host-authoritative rooms over the relay)
+# ---------------------------------------------------------------------------
+
+func _on_online_create_requested(profile: Dictionary) -> void:
+	_leave_online()
+	_save_online_profile(profile)
+	online_session = OnlineSession.new()
+	online_session.controller = controller
+	online_session.lobby_updated.connect(_on_online_lobby_updated)
+	online_session.game_ready.connect(_on_online_game_ready)
+	online_session.connection_lost.connect(_on_online_connection_lost)
+	var host_relay: Relay = online_relay_override if online_relay_override != null else SupabaseRelay.new()
+	online_session.setup_host(host_relay, profile)
+	controller.action_hook = Callable(online_session, "on_human_action")
+
+
+func _on_online_join_requested(room_code: String, profile: Dictionary) -> void:
+	_leave_online()
+	_save_online_profile(profile)
+	online_session = OnlineSession.new()
+	online_session.controller = controller
+	online_session.lobby_updated.connect(_on_online_lobby_updated)
+	online_session.game_ready.connect(_on_online_game_ready)
+	online_session.connection_lost.connect(_on_online_connection_lost)
+	var client_relay: Relay = online_relay_override if online_relay_override != null else SupabaseRelay.new()
+	online_session.setup_client(client_relay, room_code, profile)
+
+
+func _save_online_profile(profile: Dictionary) -> void:
+	var player_name: String = str(profile.get("name", _settings.get("player_name", "Player"))).strip_edges()
+	if player_name == "":
+		player_name = "Player"
+	var character: String = str(profile.get("character", _settings.get("player_character", GameController.DEFAULT_HUMAN_CHARACTER)))
+	if GameController.character_info(character).is_empty():
+		character = GameController.DEFAULT_HUMAN_CHARACTER
+	var map_id_value: String = str(profile.get("map", _settings.get("map", DEFAULT_MAP)))
+	if not MAP_IDS.has(map_id_value):
+		map_id_value = DEFAULT_MAP
+	_settings["player_name"] = player_name
+	_settings["player_character"] = character
+	_settings["map"] = map_id_value
+	_settings["win_target"] = maxi(1, int(profile.get("win_target", _settings.get("win_target", GameController.WIN_TARGET))))
+	_save_settings()
+
+
+func _on_online_lobby_updated(info: Dictionary) -> void:
+	if hud != null:
+		hud.update_online_lobby(info)
+
+
+func _on_online_start_requested() -> void:
+	if online_session == null or not online_session.is_host or online_session.started:
+		return
+	if not online_session.connected:
+		if hud != null:
+			hud.open_online_lobby("Still connecting. Wait a moment and press Start Match again.")
+		return
+	_prepare_online_match_view({"map": online_session.map_id})
+	if not online_session.host_start():
+		if hud != null:
+			hud.open_online_lobby("Could not start the match. Check the connection and try again.")
+
+
+func _on_online_game_ready(info: Dictionary) -> void:
+	_prepare_online_match_view(info)
+
+
+## Switches the scene to the online table: chosen map, no preview, HUD in game.
+## The controller is emptied first; the host starts the match next, and a
+## client receives its first snapshot right after this returns.
+func _prepare_online_match_view(info: Dictionary) -> void:
+	var map_id: String = str(info.get("map", _settings.get("map", DEFAULT_MAP))).strip_edges().to_lower()
+	if not MAP_IDS.has(map_id):
+		map_id = DEFAULT_MAP
+	_settings["map"] = map_id
+	_save_settings()
+	if view != null and view.is_looking():
+		view.set_looking(false)
+	if _dealing_active or _showdown_animating:
+		skip_animations()
+	controller.clear_state()
+	_load_map(map_id)
+	if room != null:
+		room.clear_preview_character()
+	if hud != null:
+		hud.enter_online_game_view()
+
+
+func _on_online_leave_requested() -> void:
+	_leave_online()
+	if hud != null:
+		hud.close_online_lobby()
+	if room != null:
+		room.clear_preview_character()
+	if hud != null:
+		hud.show_main_menu()
+	_sync_main_menu_preview()
+
+
+func _on_online_connection_lost(reason: String) -> void:
+	_leave_online()
+	if room != null:
+		room.clear_preview_character()
+	if hud != null:
+		hud.show_main_menu()
+	_sync_main_menu_preview()
+	if hud != null:
+		hud.open_online_lobby(reason)
+
+
+func _leave_online() -> void:
+	if online_session != null:
+		var old_session: OnlineSession = online_session
+		online_session = null
+		old_session.leave()
+	if controller != null and controller.action_hook.is_valid():
+		controller.action_hook = Callable()
 
 
 # ---------------------------------------------------------------------------

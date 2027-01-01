@@ -13,6 +13,10 @@ signal leave_to_menu_requested
 signal quit_requested
 signal map_changed(map_id: String)
 signal character_preview_requested(character_id: String)
+signal online_create_requested(profile: Dictionary)
+signal online_join_requested(code: String, profile: Dictionary)
+signal online_start_requested
+signal online_leave_requested
 
 ## Playable locations shown in the main menu's location picker.
 const MAP_INFO: Dictionary = {
@@ -131,6 +135,17 @@ var _char_preview: Label
 var _char_swatch: ColorRect
 var _player_character: String = GameController.DEFAULT_HUMAN_CHARACTER
 var _player_name: String = "Player"
+
+# Online lobby (Play Online): create a room or join one with a room code.
+var _online_overlay: Control
+var _online_code_edit: LineEdit
+var _online_create_btn: Button
+var _online_join_btn: Button
+var _online_room_label: Label
+var _online_status_label: Label
+var _online_players_label: Label
+var _online_start_btn: Button
+var _online_leave_btn: Button
 
 var _world_markers_root: Control
 var _bot_marker_pool: Array[Dictionary] = []
@@ -762,6 +777,7 @@ func _build_ui() -> void:
 	_build_result_panel(_gameplay_root)
 	_build_action_panel(_gameplay_root)
 	_build_main_menu(root)
+	_build_online_lobby(root)
 	_build_win_screen(root)
 	_build_menu(root)
 	_build_help(root)
@@ -1373,6 +1389,10 @@ func _build_main_menu(root: Control) -> void:
 	extra_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	extra_row.add_theme_constant_override("separation", 10)
 	box.add_child(extra_row)
+	var online_btn := _button("Play Online", FS_SMALL, true)
+	online_btn.name = "PlayOnlineButton"
+	online_btn.pressed.connect(_on_play_online_pressed)
+	extra_row.add_child(online_btn)
 	var how_btn := _button("How to Play", FS_SMALL, true)
 	how_btn.name = "MainHowToPlayButton"
 	how_btn.pressed.connect(_on_help_pressed)
@@ -1394,6 +1414,192 @@ func _menu_divider() -> ColorRect:
 	divider.color = Color(0.72, 0.55, 0.32, 0.45)
 	divider.custom_minimum_size = Vector2(0.0, 2.0)
 	return divider
+
+
+## ---------------------------------------------------------------------------
+## Online lobby
+## ---------------------------------------------------------------------------
+
+func _build_online_lobby(root: Control) -> void:
+	_online_overlay = Control.new()
+	_online_overlay.name = "OnlineLobbyOverlay"
+	_online_overlay.theme = _theme
+	_online_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_online_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_online_overlay.visible = false
+	root.add_child(_online_overlay)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.04, 0.055, 0.64)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_online_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_online_overlay.add_child(center)
+
+	var panel := _panel(Color(0.035, 0.065, 0.08, 0.97), C_BRASS, 26.0, 16.0)
+	panel.name = "OnlineLobbyPanel"
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.custom_minimum_size.x = 620.0
+	panel.add_child(box)
+
+	var title := _label("PLAY ONLINE", FS_BIG, C_BRASS, true)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var hint := _label("Create a room and share the code. Friends type the code to join. Empty seats are bots.", FS_SMALL, C_MUTED)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(hint)
+	box.add_child(_menu_divider())
+
+	var code_row := HBoxContainer.new()
+	code_row.add_theme_constant_override("separation", 8)
+	code_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(code_row)
+	_online_code_edit = LineEdit.new()
+	_online_code_edit.name = "RoomCodeEdit"
+	_online_code_edit.max_length = 6
+	_online_code_edit.placeholder_text = "ROOM CODE"
+	_online_code_edit.custom_minimum_size.x = 180.0
+	_online_code_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	code_row.add_child(_online_code_edit)
+	_online_create_btn = _button("Create Room", FS_SMALL, true)
+	_online_create_btn.name = "CreateRoomButton"
+	_online_create_btn.pressed.connect(_on_online_create_pressed)
+	code_row.add_child(_online_create_btn)
+	_online_join_btn = _button("Join Room", FS_SMALL, true)
+	_online_join_btn.name = "JoinRoomButton"
+	_online_join_btn.pressed.connect(_on_online_join_pressed)
+	code_row.add_child(_online_join_btn)
+
+	_online_room_label = _label("", FS_BIG, C_BRASS, true)
+	_online_room_label.name = "RoomCodeLabel"
+	_online_room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_online_room_label)
+
+	_online_status_label = _label("", FS_SMALL, C_CREAM)
+	_online_status_label.name = "OnlineStatusLabel"
+	_online_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_online_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_online_status_label)
+
+	_online_players_label = _label("", FS_SMALL, C_CREAM)
+	_online_players_label.name = "LobbyPlayersLabel"
+	_online_players_label.custom_minimum_size.x = 560.0
+	_online_players_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_online_players_label)
+
+	var button_row := HBoxContainer.new()
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 10)
+	box.add_child(button_row)
+	_online_start_btn = _button("Start Match", FS_BIG, false)
+	_online_start_btn.name = "StartOnlineMatchButton"
+	_online_start_btn.pressed.connect(_on_online_start_pressed)
+	button_row.add_child(_online_start_btn)
+	_online_leave_btn = _button("Leave Room", FS_SMALL, true)
+	_online_leave_btn.name = "LeaveOnlineButton"
+	_online_leave_btn.pressed.connect(_on_online_leave_pressed)
+	button_row.add_child(_online_leave_btn)
+
+
+func open_online_lobby(message: String = "") -> void:
+	if _online_overlay == null:
+		return
+	_online_overlay.visible = true
+	_online_code_edit.text = ""
+	_online_code_edit.visible = true
+	_online_create_btn.visible = true
+	_online_join_btn.visible = true
+	_online_room_label.text = ""
+	_online_players_label.text = ""
+	_online_start_btn.visible = false
+	_online_status_label.text = message if message != "" else "Create a new room, or type a room code and join."
+
+
+func close_online_lobby() -> void:
+	if _online_overlay != null:
+		_online_overlay.visible = false
+
+
+func is_online_lobby_open() -> bool:
+	return _online_overlay != null and _online_overlay.visible
+
+
+func update_online_lobby(info: Dictionary) -> void:
+	if _online_overlay == null:
+		return
+	if bool(info.get("started", false)):
+		_online_overlay.visible = false
+		return
+	_online_overlay.visible = true
+	var role: String = str(info.get("role", ""))
+	var players: Array = info.get("players", [])
+	_online_code_edit.visible = false
+	_online_create_btn.visible = false
+	_online_join_btn.visible = false
+	_online_room_label.text = "ROOM CODE:  %s" % str(info.get("code", ""))
+	var lines: Array[String] = []
+	for p_variant in players:
+		var p: Dictionary = p_variant
+		var label: String = str(p.get("name", "Player"))
+		if bool(p.get("host", false)):
+			label += "  (host)"
+		elif not bool(p.get("connected", true)):
+			label += "  (bot now)"
+		lines.append("-  " + label)
+	if lines.is_empty():
+		_online_players_label.text = ""
+	else:
+		_online_players_label.text = "PLAYERS IN THE ROOM\n" + "\n".join(lines)
+	_online_status_label.text = str(info.get("status", ""))
+	_online_start_btn.visible = role == "host" and not bool(info.get("started", false))
+	_online_start_btn.disabled = not bool(info.get("can_start", false))
+
+
+func enter_online_game_view() -> void:
+	close_online_lobby()
+	_set_main_menu_visible(false)
+
+
+func _on_play_online_pressed() -> void:
+	if _name_edit != null:
+		_on_name_submitted(_name_edit.text)
+		_name_edit.release_focus()
+	open_online_lobby()
+
+
+func _on_online_create_pressed() -> void:
+	if _name_edit != null:
+		_on_name_submitted(_name_edit.text)
+		_name_edit.release_focus()
+	_online_status_label.text = "Creating room..."
+	online_create_requested.emit(get_profile())
+
+
+func _on_online_join_pressed() -> void:
+	if _name_edit != null:
+		_on_name_submitted(_name_edit.text)
+		_name_edit.release_focus()
+	var room_code: String = _online_code_edit.text.strip_edges().to_upper()
+	if room_code.length() < 4:
+		_online_status_label.text = "Type the room code first (for example ABCDE)."
+		return
+	_online_status_label.text = "Connecting to room %s..." % room_code
+	online_join_requested.emit(room_code, get_profile())
+
+
+func _on_online_start_pressed() -> void:
+	online_start_requested.emit()
+
+
+func _on_online_leave_pressed() -> void:
+	online_leave_requested.emit()
 
 
 func _on_map_pressed(map_id: String) -> void:
@@ -1493,6 +1699,8 @@ func _set_main_menu_visible(show_menu: bool) -> void:
 		_help_overlay.visible = false
 	if show_menu and _win_overlay != null:
 		_win_overlay.visible = false
+	if show_menu and _online_overlay != null:
+		_online_overlay.visible = false
 	_main_menu_overlay.visible = show_menu
 	if _gameplay_root != null:
 		_gameplay_root.visible = not show_menu
@@ -2444,16 +2652,25 @@ func _refresh_actions() -> void:
 	var human_eliminated: bool = c.players.size() > 0 and c.players[GameController.HUMAN_INDEX].eliminated
 	if human_eliminated and not round_over:
 		_waiting_label.visible = true
-		_waiting_label.text = "You are eliminated — watching the bots."
+		_waiting_label.text = "You are eliminated — watching the table."
 	elif not any_action:
 		_waiting_label.visible = true
 		var pending: int = c.pending_bot_index()
-		if c.phase == GameController.PHASE_TAKEOVER and c.human_takeover_choice != "":
+		if c.phase == GameController.PHASE_TAKEOVER:
 			_waiting_label.text = "Waiting for the other players to choose..."
 		elif pending >= 0:
 			_waiting_label.text = "%s is thinking..." % c.players[pending].name
 		else:
-			_waiting_label.text = ""
+			var actor: int = -1
+			match c.phase:
+				GameController.PHASE_DEALER_CHOICE, GameController.PHASE_OFFER_RESPONSE:
+					actor = c.dealer_index
+				GameController.PHASE_OFFERS, GameController.PHASE_CHALLENGE_DECISION:
+					actor = c.current_offerer
+			if actor >= 0 and actor < c.players.size():
+				_waiting_label.text = "Waiting for %s..." % c.players[actor].name
+			else:
+				_waiting_label.text = ""
 
 
 # ---------------------------------------------------------------------------

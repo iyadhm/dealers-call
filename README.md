@@ -1,6 +1,6 @@
 # Dealer's Call
 
-A seated first-person, low-poly/pixel-3D card bluffing game for one human player and 2–4 bots.
+A seated first-person, low-poly/pixel-3D card bluffing game for one human player and 2–4 bots, plus free online rooms for 2–5 real players (empty seats are bots).
 Built in Godot 4.8 (GL Compatibility). The approved design is in [`GAME_DESIGN.md`](GAME_DESIGN.md).
 
 ## Run
@@ -10,6 +10,8 @@ Built in Godot 4.8 (GL Compatibility). The approved design is in [`GAME_DESIGN.m
   ```
   Godot_v4.8-stable_win64_console.exe --path "C:\Users\Administrator\Documents\dealer's-call"
   ```
+- **Web build:** the `Web` export preset writes `build/web/` (HTML, JS, WASM, PCK). Serve that folder from any
+  static host, such as GitHub Pages.
 
 ## Main menu and profile
 
@@ -22,7 +24,7 @@ The winning prize is the bankroll a round winner needs to take the match. It is 
 kept across rematches.
 Your character sets your color on the HUD seat plates and chip stack; the other players use the other characters,
 so a match has a different line-up of opponents each time. **How to Play** opens a separate page with four short
-steps, the hand order and the card order. **Options** opens the settings panel. No online option is shown yet.
+steps, the hand order and the card order. **Options** opens the settings panel. **Play Online** opens the online lobby to create or join a room with a code.
 
 ### Locations (map picker)
 
@@ -53,20 +55,43 @@ Main Menu. Name, character, settings and room sound level persist in `user://dea
   halves once. A pure tie changes nothing and awards no round win. The strongest winning challenger becomes
   the next dealer.
 
+## Online play (free)
+
+Press **Play Online** on the main menu.
+
+- **Create Room** opens a room and shows a 5-letter room code. Share the code with your friends.
+- Friends type the code and press **Join Room**. Everyone sees the player list in the lobby.
+- The host presses **Start Match**. The table size chosen in the main menu is the seat count. Friends take the
+  first seats and any empty seats are bots.
+
+How it works, at no cost:
+
+- **GitHub Pages** only serves the game files (HTML, JS, WASM, PCK). It is static hosting, so it cannot run a
+  game server. It only gives each player the same game in the browser.
+- **Supabase Realtime** (free tier) relays the small messages between the browsers. The room code is the
+  channel name.
+- **Host-authoritative:** the host's browser runs the rules in `game_controller.gd` and sends each player a
+  private snapshot after every change. A player only sees their own hand; other hands stay face down until the
+  showdown.
+- If a player drops, a bot takes that seat. If the same player comes back (same browser tab, same room code,
+  host still in the room), they get the seat back.
+- The relay address and public key are in `net/supabase_relay.gd`. A free Supabase project pauses after one
+  week without use; restore it in the Supabase dashboard if rooms stop connecting.
+
 ## Controls
 
-| Input | Action |
-| --- | --- |
-| Mouse | Click HUD buttons (the game starts with a free, visible cursor) |
-| `Esc` | Grab the mouse for look mode / free the cursor again / close the menu |
-| Mouse (look mode) | Look around from your seat |
-| Hold Right Mouse (look mode) | Lean in over the table |
-| `D` / `O` | Double / Out (as dealer) |
-| `T` / `F` | Take Dealer / Fold (during takeover) |
-| `A` | Request Deal (uses the offer amount shown) |
-| `C` / `F` | Challenge / Fold |
-| `Y` / `N` | Accept / Refuse a bot's offer (as dealer) |
-| `Enter` | Next Round / Play Again (New Match) |
+Input | Action |
+--- | --- |
+Mouse | Click HUD buttons (the game starts with a free, visible cursor) |
+`Esc` | Grab the mouse for look mode / free the cursor again / close the menu |
+Mouse (look mode) | Look around from your seat |
+Hold Right Mouse (look mode) | Lean in over the table |
+`D` / `O` | Double / Out (as dealer) |
+`T` / `F` | Take Dealer / Fold (during takeover) |
+`A` | Request Deal (uses the offer amount shown) |
+`C` / `F` | Challenge / Fold |
+`Y` / `N` | Accept / Refuse a bot's offer (as dealer) |
+`Enter` | Next Round / Play Again (New Match) |
 
 The game starts with a free cursor, so the **Menu** button and the action buttons work at once (also when the
 window opens unfocused from the editor). Press `Esc` to capture the mouse and look around; `Esc` again frees it.
@@ -123,13 +148,12 @@ Table Talk log hides and the result table moves into a narrow right-hand column 
 - Licence files are stored next to the assets (`*_LICENSE.txt`).
 
 There are eight casual table characters, all friends at the same campus. Their names, bot styles, colors and portrait
-colors live in `GameController.BOT_ROSTER`; each low-poly model is built in `room.gd` and can be swapped per match
-with `room.set_bot_characters()`:
 **Abdeen** (jacket over a hoodie, hood up, long hair swept forward, light goatee, cautious), **Iyad** (short,
-tanned, curly-wavy hair, open shirt over a tee, deal), **Malek** (dark skin, blue hoodie, short hair, long face,
-bold; the default pick), **Karim** (dark skin, blue pullover, clean fade, black pants, bold), **Nour** (dark skin,
-curly puff, gold hoops, mustard cardigan, bold), **Farida** (fair skin, long dark hair, cream hoodie, cautious),
-**Ziad** (backward cap, open checkered shirt, deal) and **Youssef** (glasses, grey crewneck, cautious).
+tanned, tiny curls at the temples; green jacket with the hood up, dark green hoodie under it, a black cap worn
+under the hood with only the brim showing, black pants, deal), **Malek** (dark skin, blue hoodie, short hair, long face, bold; the default pick), **Karim** (dark
+skin, blue pullover, clean fade, black pants, bold), **Nour** (dark skin, curly puff, gold hoops, mustard
+cardigan, bold), **Farida** (fair skin, long dark hair, cream hoodie, cautious), **Ziad** (backward cap, open
+checkered shirt, deal) and **Youssef** (glasses, grey crewneck, cautious).
 
 ## Backup before the visual overhaul
 
@@ -139,21 +163,23 @@ Keep it untouched to compare or to reverse the visual changes.
 
 ## Project layout
 
-| File | Role |
-| --- | --- |
-| `game_rules.gd` | Pure rules: deal, hand evaluation, tie-breaking, bankroll math (`GameRules`). |
-| `game_controller.gd` | Authoritative match state machine and all player/bot actions (`GameController`). |
-| `bot_brain.gd` | Equity-based bot decisions for cautious / deal / bold profiles (`BotBrain`). |
-| `first_person_view.gd` | Seated camera, mouse look, cursor toggle, lean, top-down showdown pan. |
-| `audio.gd` | Procedurally synthesized sound cues. |
-| `deck_3d.gd` | Table deck stack prop and riffle-shuffle animation. |
-| `main.gd` / `main.tscn` | Scene wiring, fixed pixel SubViewport, deal/showdown choreography, bot pacing. |
-| `hud.gd` | Pixel-art HUD: top bar with step tracker, seat plates, Log panel, action prompt and buttons, result table, win screen, winning prize picker, character cards with pixel portraits, How to Play page, menu/settings (including HUD size). |
-| `room.gd` / `Room.tscn` | Observatory card room, Kenney furniture, lighting, table, seats, characters, preview character helper. |
-| `terrace.gd` | Campus Terrace map (extends `room.gd`): turf, kiosk, gate, fence, palms, signs, props and background students. |
-| `card_3d.gd` / `Card3D.tscn` | Textured card prop (Kenney art, suit variants) and flip reveal. |
-| `assets/` | Card art, furniture models, pixel fonts and licence files. |
-| `legacy/` | Archived earlier prototype (`game.gd`); superseded and unused. |
+File | Role |
+--- | --- |
+`game_rules.gd` | Pure rules: deal, hand evaluation, tie-breaking, bankroll math (`GameRules`). |
+`game_controller.gd` | Authoritative match state machine and all player/bot actions (`GameController`). |
+`bot_brain.gd` | Equity-based bot decisions for cautious / deal / bold profiles (`BotBrain`). |
+`first_person_view.gd` | Seated camera, mouse look, cursor toggle, lean, top-down showdown pan. |
+`audio.gd` | Procedurally synthesized sound cues. |
+`deck_3d.gd` | Table deck stack prop and riffle-shuffle animation. |
+`main.gd` / `main.tscn` | Scene wiring, fixed pixel SubViewport, deal/showdown choreography, bot pacing. |
+`hud.gd` | Pixel-art HUD: top bar with step tracker, seat plates, Log panel, action prompt and buttons, result table, win screen, winning prize picker, character cards with pixel portraits, How to Play page, menu/settings (including HUD size). |
+`room.gd` / `Room.tscn` | Observatory card room, Kenney furniture, lighting, table, seats, characters, preview character helper. |
+`terrace.gd` | Campus Terrace map (extends `room.gd`): turf, kiosk, gate, fence, palms, signs, props and background students. |
+`card_3d.gd` / `Card3D.tscn` | Textured card prop (Kenney art, suit variants) and flip reveal. |
+`assets/` | Card art, furniture models, pixel fonts and licence files. |
+`net/online_session.gd` | Online room session: lobby, host snapshots, client actions, drop/rejoin (`OnlineSession`). |
+`net/relay.gd`, `net/supabase_relay.gd`, `net/memory_relay.gd` | Relay interface, Supabase Realtime WebSocket relay, in-memory relay for tests. |
+`legacy/` | Archived earlier prototype (`game.gd`); superseded and unused. |
 
 ## Tests
 
@@ -164,7 +190,12 @@ Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/tes
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_bot_brain.gd
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_audio_view.gd
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_scene.gd
+Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_online.gd
+Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_online_scene.gd
 ```
+
+Add `-- --live` to `test_online.gd` to also check the real Supabase Realtime connection with a host and a guest
+session.
 
 `tests/playtest_ui.gd` is a windowed real-input playtester: it drives the game with real mouse clicks and key
 presses through the Menu, every action button, the offer price box, the seat popup and the showdown layouts.
