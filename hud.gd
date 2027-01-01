@@ -21,8 +21,8 @@ signal chat_submitted(text: String)
 
 ## Playable locations shown in the main menu's location picker.
 const MAP_INFO: Dictionary = {
-	"terrace": {"name": "Campus Terrace", "blurb": "Daytime campus courtyard: green turf, black cafe tables, the BAR container kiosk, palms and busy students all around."},
-	"observatory": {"name": "Observatory", "blurb": "After-hours card room: warm lamps, night windows, old furniture and quiet."},
+	"terrace": {"name": "A3det GAD"},
+	"observatory": {"name": "Home"},
 }
 const MAP_ORDER: Array[String] = ["terrace", "observatory"]
 
@@ -141,7 +141,6 @@ var _win_rows: VBoxContainer
 var _gameplay_root: Control
 var _main_menu_overlay: Control
 var _map_buttons: Dictionary = {}
-var _map_preview_label: Label
 var _map_id: String = "terrace"
 var _name_edit: LineEdit
 var _main_seat_option: OptionButton
@@ -149,8 +148,6 @@ var _prize_option: OptionButton
 var _win_target: int = GameController.WIN_TARGET
 var _char_grid: GridContainer
 var _char_buttons: Dictionary = {}
-var _char_preview: Label
-var _char_swatch: ColorRect
 var _player_character: String = GameController.DEFAULT_HUMAN_CHARACTER
 var _player_name: String = "Player"
 
@@ -1454,21 +1451,6 @@ func _build_main_menu(root: Control) -> void:
 		_char_grid.add_child(btn)
 		_char_buttons[char_id] = btn
 
-	var preview_row := HBoxContainer.new()
-	preview_row.add_theme_constant_override("separation", 8)
-	box.add_child(preview_row)
-	var swatch_frame := _flat_plate(Color("0a1418"), C_BORDER, 3.0, 3.0)
-	preview_row.add_child(swatch_frame)
-	_char_swatch = ColorRect.new()
-	_char_swatch.name = "CharacterSwatch"
-	_char_swatch.custom_minimum_size = Vector2(22.0, 22.0)
-	_char_swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	swatch_frame.add_child(_char_swatch)
-	_char_preview = _label("", FS_SMALL, C_CREAM)
-	_char_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_char_preview.custom_minimum_size.x = 560.0
-	preview_row.add_child(_char_preview)
-
 	box.add_child(_menu_divider())
 
 	# Match setup: location (swaps the 3D scene behind the menu) and table size.
@@ -1485,12 +1467,6 @@ func _build_main_menu(root: Control) -> void:
 		map_btn.pressed.connect(_on_map_pressed.bind(map_key))
 		map_row.add_child(map_btn)
 		_map_buttons[map_key] = map_btn
-	_map_preview_label = _label("", FS_SMALL, C_MUTED)
-	_map_preview_label.name = "MapBlurb"
-	_map_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_map_preview_label.custom_minimum_size.x = 640.0
-	box.add_child(_map_preview_label)
-
 	# Winning prize: the bankroll a round winner needs to take the match.
 	var prize_row := HBoxContainer.new()
 	prize_row.name = "PrizeRow"
@@ -1764,14 +1740,10 @@ func _refresh_map_ui() -> void:
 		btn.add_theme_color_override("font_color", C_BRASS if selected else C_CREAM)
 		btn.add_theme_color_override("font_hover_color", Color("fff6dc"))
 		btn.add_theme_color_override("font_pressed_color", C_BRASS)
-	if _map_preview_label != null:
-		var info: Dictionary = MAP_INFO.get(_map_id, MAP_INFO["terrace"])
-		_map_preview_label.text = "%s — %s" % [str(info["name"]).to_upper(), str(info["blurb"])]
 
 
 func _refresh_character_ui() -> void:
 	_refresh_map_ui()
-	var info: Dictionary = GameController.character_info_or_default(_player_character)
 	for char_id in _char_buttons.keys():
 		var btn: Button = _char_buttons[char_id]
 		var selected: bool = str(char_id) == _player_character
@@ -1780,10 +1752,6 @@ func _refresh_character_ui() -> void:
 		btn.add_theme_color_override("font_color", C_BRASS if selected else C_CREAM)
 		btn.add_theme_color_override("font_hover_color", Color("fff6dc"))
 		btn.add_theme_color_override("font_pressed_color", C_BRASS)
-	if _char_swatch != null:
-		_char_swatch.color = Color(str(info["accent"]))
-	if _char_preview != null:
-		_char_preview.text = "%s — %s" % [str(info["name"]).to_upper(), str(info["blurb"])]
 
 
 func _on_character_pressed(char_id: String) -> void:
@@ -2032,7 +2000,7 @@ func _build_menu(root: Control) -> void:
 	help_btn.pressed.connect(_on_help_pressed)
 	close_row.add_child(help_btn)
 	var close_btn := _button("Close Menu", FS_SMALL)
-	close_btn.pressed.connect(_toggle_menu)
+	close_btn.pressed.connect(close_menu)
 	close_row.add_child(close_btn)
 
 
@@ -2840,7 +2808,7 @@ func _refresh_actions() -> void:
 # ---------------------------------------------------------------------------
 
 func _toggle_menu() -> void:
-	if is_main_menu_open():
+	if is_main_menu_open() and not is_menu_open():
 		return
 	_set_menu_visible(not _menu_overlay.visible)
 

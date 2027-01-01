@@ -112,7 +112,7 @@ func _run() -> void:
 	check(hud._online_create_btn.visible and hud._online_join_btn.visible, "lobby offers Create Room and Join Room")
 	hud.close_online_lobby()
 	check(not hud.is_online_lobby_open(), "lobby panel closes again")
-	# Location picker: Campus Terrace is the default map and Observatory swaps live.
+	# Location picker: A3det GAD (terrace) is the default map and Home swaps live.
 	check(hud._map_buttons.has("terrace") and hud._map_buttons.has("observatory"), "main menu offers both locations")
 	expect_eq(main.current_map_id, "terrace", "campus terrace is the default map")
 	check(main.room.has_method("_build_kiosk"), "terrace map is loaded at boot")
@@ -120,13 +120,13 @@ func _run() -> void:
 	check(main.room._preview_character != null, "current character preview stands in the scene before picking")
 	hud._on_map_pressed("observatory")
 	await process_frame
-	expect_eq(main.current_map_id, "observatory", "choosing Observatory swaps the map behind the menu")
+	expect_eq(main.current_map_id, "observatory", "choosing Home swaps the map behind the menu")
 	check(not main.room.has_method("_build_kiosk"), "observatory map is the night room")
 	check(main.audio.get_ambience_mode() == "room", "observatory map plays the room ambience")
 	check(main.room._preview_character != null, "character preview stands in the observatory too")
 	hud._on_map_pressed("terrace")
 	await process_frame
-	expect_eq(main.current_map_id, "terrace", "choosing Campus Terrace swaps back")
+	expect_eq(main.current_map_id, "terrace", "choosing A3det GAD swaps back")
 	check(main.room.has_method("_build_kiosk") and main.room._preview_character != null, "terrace reloads with the character preview")
 	# Pick a name and a character, then press Play.
 	hud._name_edit.text = "Ace"

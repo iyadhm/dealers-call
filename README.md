@@ -28,13 +28,13 @@ steps, the hand order and the card order. **Options** opens the settings panel. 
 
 ### Locations (map picker)
 
-- **Campus Terrace** (default) — a daytime university courtyard built in `terrace.gd`: green artificial turf,
+- **A3det GAD** (default; map id `terrace`) — a daytime university courtyard built in `terrace.gd`: green artificial turf,
   black round cafe tables with black slat chairs, the black container **BAR** coffee kiosk with staff, the big
   beige concrete gate portal, palms and bushy trees, the white-and-grey fence wall with a white double gate and
   gold emblem, the white **GIU** sign with a red swoosh, a red food truck, patio umbrellas, trash bins, distant
   campus buildings and a glass tower. Background students stand in line at the kiosk, chat by the fence, walk
   and sit at tables as quiet props. Its ambience is a busy campus (chatter, cup clinks, birds, breeze).
-- **Observatory** — the original after-hours card room (`room.gd`) with its clock-tick room ambience.
+- **Home** (map id `observatory`) — the original after-hours card room (`room.gd`) with its clock-tick room ambience.
 
 Choosing a location in the main menu swaps the 3D scene behind the menu at once. `terrace.gd` extends
 `room.gd`, so both maps share the same table height, card areas, seat markers and character builders.
@@ -107,8 +107,8 @@ first, then moves the step tracker to its own line, then drops the dealer label.
 less) and High for the rest; you can force Low or High in the Menu. Low turns off shadows and the observatory
 decorative lamps, hides the background crowd, stops idle motion and caps at 30 frames per second. High keeps
 shadows, all lamps and 60 frames per second. The web build draws at window size, not at the phone pixel density
-(`allow_hidpi=false`), and static room boxes are merged into one mesh per color: Campus Terrace goes from about
-2,500 mesh parts to about 540, the Observatory from about 550 to about 300.
+(`allow_hidpi=false`), and static room boxes are merged into one mesh per color: A3det GAD goes from about
+2,500 mesh parts to about 540, Home from about 550 to about 300.
 
 **Dealer timeout.** If the human dealer does not answer for 6 minutes (the dealer choice, or the reply to a deal
 request), the game acts for the dealer: the dealer goes out, or the request is refused. Then the round moves on.
@@ -194,8 +194,8 @@ File | Role |
 `deck_3d.gd` | Table deck stack prop and riffle-shuffle animation. |
 `main.gd` / `main.tscn` | Scene wiring, fixed pixel SubViewport, deal/showdown choreography, bot pacing. |
 `hud.gd` | Pixel-art HUD: top bar with step tracker, seat plates, Log panel, action prompt and buttons, result table, win screen, winning prize picker, character cards with pixel portraits, How to Play page, menu/settings (including HUD size). |
-`room.gd` / `Room.tscn` | Observatory card room, Kenney furniture, lighting, table, seats, characters, preview character helper. |
-`terrace.gd` | Campus Terrace map (extends `room.gd`): turf, kiosk, gate, fence, palms, signs, props and background students. |
+`room.gd` / `Room.tscn` | Home (night card room), Kenney furniture, lighting, table, seats, characters, preview character helper. |
+`terrace.gd` | A3det GAD map (extends `room.gd`): turf, kiosk, gate, fence, palms, signs, props and background students. |
 `card_3d.gd` / `Card3D.tscn` | Textured card prop (Kenney art, suit variants) and flip reveal. |
 `assets/` | Card art, furniture models, pixel fonts and licence files. |
 `net/online_session.gd` | Online room session: lobby, host snapshots, client actions, drop/rejoin (`OnlineSession`). |

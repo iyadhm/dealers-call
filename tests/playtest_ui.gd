@@ -199,11 +199,29 @@ func _run() -> void:
 	# Swap locations with real clicks.
 	await _click(hud._map_buttons["observatory"])
 	await _frames(4)
-	_ok(_main.current_map_id == "observatory" and not _main.room.has_method("_build_kiosk"), "clicking Observatory loads the night room behind the menu")
+	_ok(_main.current_map_id == "observatory" and not _main.room.has_method("_build_kiosk"), "clicking Home loads the night room behind the menu")
 	_ok(_main.room._preview_character != null, "character preview stays visible in the observatory")
 	await _click(hud._map_buttons["terrace"])
 	await _frames(4)
-	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "clicking Campus Terrace loads the courtyard again")
+	_ok(_main.current_map_id == "terrace" and _main.room.has_method("_build_kiosk"), "clicking A3det GAD loads the courtyard again")
+	_ok(str(hud._map_buttons["observatory"].text).contains("Home"), "night room button is named Home")
+	_ok(str(hud._map_buttons["terrace"].text).contains("A3det GAD"), "courtyard button is named A3det GAD")
+	_ok(hud._main_menu_overlay.find_child("MapBlurb", true, false) == null, "location description is gone from the menu")
+	_ok(hud._main_menu_overlay.find_child("CharacterSwatch", true, false) == null, "character description row is gone from the menu")
+	# Options opened from the main menu must close with its Close Menu button.
+	var mm_options: Button = hud._main_menu_overlay.find_child("MainOptionsButton", true, false) as Button
+	_ok(mm_options != null, "main menu has an Options button")
+	if mm_options != null:
+		await _click(mm_options)
+		await _frames(3)
+		_ok(hud.is_menu_open(), "main menu Options opens the options menu")
+		var mm_close: Button = _find_button(hud._menu_overlay, "Close Menu")
+		_ok(mm_close != null, "options menu has a Close Menu button")
+		if mm_close != null:
+			await _click(mm_close)
+		await _frames(3)
+		_ok(not hud.is_menu_open(), "Close Menu closes options opened from the main menu")
+		_ok(hud.is_main_menu_open(), "main menu stays visible after closing its options")
 	var name_le: LineEdit = hud._name_edit
 	await _click_at(name_le.get_global_rect().get_center())
 	_ok(root.gui_get_focus_owner() == name_le, "clicking the name box focuses it")
