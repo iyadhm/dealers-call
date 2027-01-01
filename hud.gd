@@ -17,6 +17,7 @@ signal online_create_requested(profile: Dictionary)
 signal online_join_requested(code: String, profile: Dictionary)
 signal online_start_requested
 signal online_leave_requested
+signal chat_submitted(text: String)
 
 ## Playable locations shown in the main menu's location picker.
 const MAP_INFO: Dictionary = {
@@ -46,6 +47,8 @@ const DELTA_DISPLAY_MS := 2800
 ## Winning prize choices in the main menu ($1M to $100M). The default is
 ## $10,000,000, the classic win target.
 const PRIZE_CHOICES: Array[int] = [1000000, 5000000, 10000000, 25000000, 100000000]
+## How long a chat bubble stays above a player's head.
+const CHAT_BUBBLE_MS := 4000
 
 ## Step tracker entries shown in the top bar (short names).
 const STEP_ORDER: Array[String] = ["deal", "dealer", "deals", "showdown"]
@@ -112,6 +115,17 @@ var _volume_slider: HSlider
 var _room_slider: HSlider
 var _hud_scale_option: OptionButton
 var _hud_scale: float = 1.0
+var _quality_option: OptionButton
+var _quality_mode: String = "auto"
+var _touch_mode: bool = false
+var _rotate_overlay: Control
+var _chat_button: Button
+var _chat_panel: PanelContainer
+var _chat_edit: LineEdit
+var _chat_bubble_pool: Array[Dictionary] = []
+var _own_bubble_panel: PanelContainer
+var _own_bubble_label: Label
+var _chat_bubbles: Dictionary = {}
 var _help_overlay: Control
 var _win_overlay: Control
 var _win_title: Label
@@ -295,10 +309,13 @@ func _apply_ui_scale() -> void:
 
 func _update_reticle_and_hint() -> void:
 	if _reticle != null:
-		_reticle.visible = _looking and not _cinematic_mode and not is_main_menu_open()
+		var can_look: bool = _looking or _touch_mode
+		_reticle.visible = can_look and not _cinematic_mode and not is_main_menu_open() and not is_menu_open()
 	if _look_hint != null:
 		if _cinematic_mode:
 			_look_hint.text = "SHOWDOWN VIEW"
+		elif _touch_mode:
+			_look_hint.text = "DRAG TO LOOK"
 		else:
 			_look_hint.text = "ESC  free cursor" if _looking else "ESC  look around"
 
@@ -776,11 +793,13 @@ func _build_ui() -> void:
 	_build_log_panel(_gameplay_root)
 	_build_result_panel(_gameplay_root)
 	_build_action_panel(_gameplay_root)
+	_build_chat_ui(_gameplay_root)
 	_build_main_menu(root)
 	_build_online_lobby(root)
 	_build_win_screen(root)
 	_build_menu(root)
 	_build_help(root)
+	_build_rotate_overlay(root)
 	set_looking(false)
 
 
@@ -847,8 +866,20 @@ func _build_world_markers_layer(root: Control) -> void:
 			"verdict_label": verdict_lbl,
 		})
 
+	# Speech bubbles above the other players' heads (screen space).
+	_chat_bubble_pool.clear()
+	for i in range(4):
+		var bubble := _flat_plate(Color(0.96, 0.93, 0.85, 0.96), Color(0.45, 0.35, 0.2, 0.9), 8.0, 4.0)
+		bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bubble.visible = false
+		_world_markers_root.add_child(bubble)
+		var bubble_lbl := _label("", FS_SMALL, Color("1c1a16"))
+		bubble_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		bubble.add_child(bubble_lbl)
+		_chat_bubble_pool.append({"panel": bubble, "label": bubble_lbl})
 
-func update_world_overlays(bot_markers: Array, showdown_markers: Array) -> void:
+
+func update_world_overlays(bot_markers: Array, showdown_markers: Array, chat_markers: Array = []) -> void:
 	if _world_markers_root == null:
 		return
 	var menu_open: bool = is_menu_open() or is_main_menu_open()
@@ -938,6 +969,28 @@ func update_world_overlays(bot_markers: Array, showdown_markers: Array) -> void:
 			var v_pos: Vector2 = info["verdict_pos"]
 			verdict_panel.position = Vector2(v_pos.x - v_size.x * 0.5, v_pos.y - v_size.y * 0.5)
 
+	# Chat bubbles above the other seats' heads, kept below the top strip.
+	for i in range(_chat_bubble_pool.size()):
+		var b_entry: Dictionary = _chat_bubble_pool[i]
+		var b_panel: PanelContainer = b_entry["panel"]
+		if i >= chat_markers.size():
+			b_panel.visible = false
+			continue
+		var c_info: Dictionary = chat_markers[i]
+		var b_lbl: Label = b_entry["label"]
+		var b_text: String = str(c_info["text"])
+		if b_lbl.text != b_text:
+			b_lbl.text = b_text
+		var b_size: Vector2 = b_panel.get_combined_minimum_size()
+		b_panel.size = b_size
+		var c_pos: Vector2 = (c_info["screen_pos"] as Vector2) - Vector2(b_size.x * 0.5, b_size.y)
+		if _top_panel != null:
+			var b_top: Rect2 = _top_panel.get_global_rect()
+			if Rect2(c_pos, b_size).intersects(b_top):
+				c_pos.y = b_top.end.y + 4.0
+		b_panel.position = c_pos
+		b_panel.visible = true
+
 
 func _build_top_strip(root: Control) -> void:
 	var top_panel := _panel(C_PANEL, C_BORDER, 14.0, 8.0)
@@ -990,6 +1043,11 @@ func _build_top_strip(root: Control) -> void:
 	_look_hint = _label("ESC  free cursor", FS_SMALL, C_MUTED)
 	_look_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title_row.add_child(_look_hint)
+	_chat_button = _button("Chat", FS_SMALL, true)
+	_chat_button.name = "ChatButton"
+	_chat_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_chat_button.pressed.connect(_toggle_chat)
+	title_row.add_child(_chat_button)
 	_log_button = _button("Log", FS_SMALL, true)
 	_log_button.name = "LogButton"
 	_log_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1825,6 +1883,22 @@ func _build_menu(root: Control) -> void:
 	_room_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_room_slider.value_changed.connect(_on_setting_changed)
 	room_row.add_child(_room_slider)
+
+	var quality_row := HBoxContainer.new()
+	quality_row.add_theme_constant_override("separation", 10)
+	box.add_child(quality_row)
+	var quality_label := _label("Graphics quality", FS_SMALL, C_CREAM)
+	quality_label.custom_minimum_size.x = 220.0
+	quality_row.add_child(quality_label)
+	_quality_option = OptionButton.new()
+	_quality_option.name = "QualityOption"
+	for item in [["Auto", "auto"], ["Low (faster)", "low"], ["High", "high"]]:
+		_quality_option.add_item(str(item[0]))
+		_quality_option.set_item_metadata(_quality_option.item_count - 1, str(item[1]))
+	_quality_option.select(0)
+	_quality_option.custom_minimum_size.x = 168.0
+	_quality_option.item_selected.connect(_on_quality_selected)
+	quality_row.add_child(_quality_option)
 
 	var scale_row := HBoxContainer.new()
 	scale_row.add_theme_constant_override("separation", 10)
@@ -2687,6 +2761,8 @@ func _toggle_menu() -> void:
 
 func _set_menu_visible(show_menu: bool) -> void:
 	_menu_overlay.visible = show_menu
+	if show_menu:
+		_set_chat_visible(false)
 	if show_menu and _controller != null and _seat_option != null:
 		for i in range(_seat_option.item_count):
 			if _seat_option.get_item_id(i) == _controller.seat_count:
@@ -2712,10 +2788,27 @@ func _on_setting_changed(_value: Variant = null) -> void:
 	settings_changed.emit(get_settings())
 
 
+func _on_quality_selected(index: int) -> void:
+	if _quality_option == null:
+		return
+	_quality_mode = str(_quality_option.get_item_metadata(index))
+	settings_changed.emit(get_settings())
+
+
+func _select_quality_option() -> void:
+	if _quality_option == null:
+		return
+	for i in range(_quality_option.item_count):
+		if str(_quality_option.get_item_metadata(i)) == _quality_mode:
+			_quality_option.select(i)
+			return
+
+
 func get_settings() -> Dictionary:
 	if _sens_slider == null:
 		return {}
 	return {
+		"quality": _quality_mode,
 		"sensitivity": float(_sens_slider.value) * 0.0025,
 		"invert_y": _invert_check.button_pressed,
 		"reduced_motion": _reduce_check.button_pressed,
@@ -2735,6 +2828,11 @@ func apply_settings(settings: Dictionary) -> void:
 		return
 	if settings.has("sensitivity"):
 		_sens_slider.set_value_no_signal(clampf(float(settings["sensitivity"]) / 0.0025, 0.2, 3.0))
+	if settings.has("quality"):
+		_quality_mode = str(settings["quality"])
+		if _quality_mode != "low" and _quality_mode != "high":
+			_quality_mode = "auto"
+		_select_quality_option()
 	if settings.has("invert_y"):
 		_invert_check.set_pressed_no_signal(bool(settings["invert_y"]))
 	if settings.has("reduced_motion"):
@@ -2772,6 +2870,200 @@ func _on_hud_scale_selected(index: int) -> void:
 	var percent: int = _hud_scale_option.get_item_id(index)
 	set_hud_scale(float(percent) / 100.0)
 	settings_changed.emit(get_settings())
+
+
+# ---------------------------------------------------------------------------
+# Phone / touch support, chat box and speech bubbles
+# ---------------------------------------------------------------------------
+
+## Touch mode swaps the Esc hints for drag hints and makes the top-bar buttons
+## easier to tap with a finger.
+func set_touch_mode(enabled: bool) -> void:
+	_touch_mode = enabled
+	for btn in [_chat_button, _log_button, _menu_button]:
+		if btn != null:
+			btn.custom_minimum_size = Vector2(64.0, 34.0) if enabled else Vector2.ZERO
+	_update_reticle_and_hint()
+
+
+func is_touch_mode() -> bool:
+	return _touch_mode
+
+
+## True when a screen point lands on a tappable HUD control (button, slider or
+## text box). Touch look drags that start on such a point are left to the control.
+func is_touch_on_control(pos: Vector2) -> bool:
+	if _ui_root == null:
+		return false
+	return _touch_hit(_ui_root, pos)
+
+
+func _touch_hit(node: Node, pos: Vector2) -> bool:
+	if node is Control:
+		var c: Control = node as Control
+		if not c.is_visible_in_tree():
+			return false
+		if (c is BaseButton or c is LineEdit or c is Range) and c.get_global_rect().has_point(pos):
+			return true
+	for child in node.get_children():
+		if _touch_hit(child, pos):
+			return true
+	return false
+
+
+func _process(_delta: float) -> void:
+	if _touch_mode and _rotate_overlay != null:
+		var vp: Viewport = get_viewport()
+		var vr: Vector2 = vp.get_visible_rect().size if vp != null else Vector2.ZERO
+		var portrait: bool = vr.y > vr.x
+		if _rotate_overlay.visible != portrait:
+			_rotate_overlay.visible = portrait
+	if _own_bubble_panel != null:
+		var own_entry: Dictionary = _chat_bubbles.get(0, {})
+		var own_active: bool = not own_entry.is_empty() and int(own_entry.get("expires", 0)) > Time.get_ticks_msec()
+		if own_active and (is_menu_open() or is_main_menu_open()):
+			own_active = false
+		if _own_bubble_panel.visible != own_active:
+			_own_bubble_panel.visible = own_active
+		if own_active:
+			var own_text: String = str(own_entry.get("text", ""))
+			if _own_bubble_label.text != own_text:
+				_own_bubble_label.text = own_text
+
+
+func _build_rotate_overlay(root: Control) -> void:
+	_rotate_overlay = ColorRect.new()
+	_rotate_overlay.name = "RotatePhoneOverlay"
+	_rotate_overlay.color = Color(0.03, 0.055, 0.07, 0.98)
+	_rotate_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_rotate_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_rotate_overlay.visible = false
+	root.add_child(_rotate_overlay)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rotate_overlay.add_child(center)
+	var turn_lbl := _label("TURN YOUR PHONE SIDEWAYS", FS_BIG, C_BRASS, true)
+	turn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	turn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	center.add_child(turn_lbl)
+
+
+func _build_chat_ui(root: Control) -> void:
+	# Small chat box that opens from the top-bar Chat button.
+	_chat_panel = _panel(C_PANEL, C_BRASS, 10.0, 8.0)
+	_chat_panel.name = "ChatPanel"
+	_chat_panel.anchor_left = 1.0
+	_chat_panel.anchor_top = 1.0
+	_chat_panel.anchor_right = 1.0
+	_chat_panel.anchor_bottom = 1.0
+	_chat_panel.offset_left = -420.0
+	_chat_panel.offset_top = -14.0
+	_chat_panel.offset_right = -14.0
+	_chat_panel.offset_bottom = -14.0
+	_chat_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_chat_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_chat_panel.visible = false
+	root.add_child(_chat_panel)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	_chat_panel.add_child(row)
+	_chat_edit = LineEdit.new()
+	_chat_edit.name = "ChatEdit"
+	_chat_edit.placeholder_text = "Say something..."
+	_chat_edit.max_length = OnlineSession.CHAT_MAX_LEN
+	_chat_edit.custom_minimum_size = Vector2(280.0, 34.0)
+	_chat_edit.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_chat_edit.text_submitted.connect(_on_chat_submitted)
+	row.add_child(_chat_edit)
+	var send_btn := _button("Send", FS_SMALL, true)
+	send_btn.name = "ChatSendButton"
+	send_btn.pressed.connect(_on_chat_send_pressed)
+	row.add_child(send_btn)
+
+	# Your own bubble sits under the top bar, since your own figure is not drawn
+	# in the first-person seat view.
+	_own_bubble_panel = _flat_plate(Color(0.96, 0.93, 0.85, 0.96), Color(0.45, 0.35, 0.2, 0.9), 8.0, 4.0)
+	_own_bubble_panel.name = "OwnChatBubble"
+	_own_bubble_panel.anchor_left = 0.0
+	_own_bubble_panel.anchor_top = 0.0
+	_own_bubble_panel.anchor_right = 0.0
+	_own_bubble_panel.anchor_bottom = 0.0
+	_own_bubble_panel.offset_left = 14.0
+	_own_bubble_panel.offset_top = 186.0
+	_own_bubble_panel.offset_right = 14.0
+	_own_bubble_panel.offset_bottom = 186.0
+	_own_bubble_panel.grow_horizontal = Control.GROW_DIRECTION_END
+	_own_bubble_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_own_bubble_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_own_bubble_panel.visible = false
+	root.add_child(_own_bubble_panel)
+	_own_bubble_label = _label("", FS_SMALL, Color("1c1a16"))
+	_own_bubble_panel.add_child(_own_bubble_label)
+
+
+func _toggle_chat() -> void:
+	if _chat_panel == null or is_main_menu_open():
+		return
+	_set_chat_visible(not _chat_panel.visible)
+
+
+func _set_chat_visible(show_chat: bool) -> void:
+	if _chat_panel == null:
+		return
+	_chat_panel.visible = show_chat
+	if _chat_edit == null:
+		return
+	if show_chat:
+		_chat_edit.text = ""
+		_chat_edit.grab_focus()
+	else:
+		_chat_edit.release_focus()
+
+
+func is_chat_open() -> bool:
+	return _chat_panel != null and _chat_panel.visible
+
+
+func _on_chat_send_pressed() -> void:
+	_on_chat_submitted(_chat_edit.text if _chat_edit != null else "")
+
+
+func _on_chat_submitted(text: String) -> void:
+	_set_chat_visible(false)
+	var clean: String = OnlineSession.clean_chat(text)
+	if clean != "":
+		chat_submitted.emit(clean)
+
+
+## Shows a speech bubble for one seat (0 = you, 1.. = the other players).
+func show_chat_bubble(seat: int, text: String) -> void:
+	var clean: String = OnlineSession.clean_chat(text)
+	if clean == "":
+		return
+	_chat_bubbles[seat] = {"text": clean, "expires": Time.get_ticks_msec() + CHAT_BUBBLE_MS}
+
+
+## Text of the active chat bubble for a seat, or "" when there is none.
+func get_chat_bubble_text(seat: int) -> String:
+	var entry: Dictionary = _chat_bubbles.get(seat, {})
+	if entry.is_empty() or int(entry.get("expires", 0)) <= Time.get_ticks_msec():
+		_chat_bubbles.erase(seat)
+		return ""
+	return str(entry.get("text", ""))
+
+
+## Active bubbles for the other seats: {seat: text}.
+func get_active_bot_bubbles() -> Dictionary:
+	var out: Dictionary = {}
+	for key in _chat_bubbles.keys():
+		var seat: int = int(key)
+		if seat <= 0:
+			continue
+		var text_value: String = get_chat_bubble_text(seat)
+		if text_value != "":
+			out[seat] = text_value
+	return out
 
 
 # ---------------------------------------------------------------------------

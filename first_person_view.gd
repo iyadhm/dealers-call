@@ -18,7 +18,7 @@ const LEAN_DROP: float = 0.10
 const LEAN_ZERO_SNAP: float = 0.0001
 ## Subtle camera turn toward the bot who is acting (off with reduced motion).
 const GLANCE_RESPONSE: float = 3.2
-const GLANCE_MAX_DEG: float = 24.0
+const GLANCE_MAX_DEG: float = 16.0
 
 var camera: Camera3D
 var look_sensitivity: float = 0.0025
@@ -26,9 +26,14 @@ var invert_y: bool = false
 var reduced_motion: bool = false
 var lean_enabled: bool = true
 var initial_pitch_deg: float = 0.0
-var yaw_limit_deg: float = 115.0
-var min_pitch_deg: float = -65.0
-var max_pitch_deg: float = 50.0
+## Look limits: you can turn to your neighbours and lean over the table, but
+## not look far behind you.
+var yaw_limit_deg: float = 55.0
+var min_pitch_deg: float = -32.0
+var max_pitch_deg: float = 24.0
+## Finger drag speed for touch look, and whether touch look is active.
+var touch_look_sensitivity: float = 0.0045
+var touch_look_enabled: bool = false
 
 var _base_position: Vector3 = Vector3.ZERO
 var _looking: bool = false
@@ -231,20 +236,34 @@ func handle_pointer_event(event: InputEvent) -> void:
 		if not _looking:
 			return
 		var motion_event: InputEventMouseMotion = event as InputEventMouseMotion
-		var yaw_limit: float = deg_to_rad(yaw_limit_deg)
-		rotation.y = clampf(
-			rotation.y - motion_event.relative.x * look_sensitivity,
-			-yaw_limit,
-			yaw_limit
-		)
-		var pitch_delta: float = -motion_event.relative.y * look_sensitivity
-		if invert_y:
-			pitch_delta = -pitch_delta
-		camera.rotation.x = clampf(
-			camera.rotation.x + pitch_delta,
-			deg_to_rad(min_pitch_deg),
-			deg_to_rad(max_pitch_deg)
-		)
+		apply_look_delta(motion_event.relative.x, motion_event.relative.y)
+
+
+## Mouse look, clamped to the yaw and pitch limits.
+func apply_look_delta(rel_x: float, rel_y: float) -> void:
+	if camera == null:
+		return
+	_apply_look(rel_x * look_sensitivity, rel_y * look_sensitivity)
+
+
+## One-finger touch drag look, with the same limits as mouse look.
+func handle_screen_drag(relative: Vector2) -> void:
+	if _cinematic or camera == null or not (_looking or touch_look_enabled):
+		return
+	_apply_look(relative.x * touch_look_sensitivity, relative.y * touch_look_sensitivity)
+
+
+func _apply_look(yaw_delta: float, pitch_delta: float) -> void:
+	var yaw_limit: float = deg_to_rad(yaw_limit_deg)
+	rotation.y = clampf(rotation.y - yaw_delta, -yaw_limit, yaw_limit)
+	var pitch_step: float = -pitch_delta
+	if invert_y:
+		pitch_step = -pitch_step
+	camera.rotation.x = clampf(
+		camera.rotation.x + pitch_step,
+		deg_to_rad(min_pitch_deg),
+		deg_to_rad(max_pitch_deg)
+	)
 
 
 func _process(delta: float) -> void:

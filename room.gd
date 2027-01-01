@@ -65,6 +65,12 @@ var seat_markers: Array[Marker3D] = []
 var card_areas: Array[Marker3D] = []
 var bot_figures: Array[Node3D] = []
 var reduced_motion: bool = false
+## Low quality (weak phones): no shadows, fewer lamps, background Crowd hidden.
+var low_quality: bool = false
+var _table_spot: OmniLight3D = null
+var _box_materials: Dictionary = {}
+var _low_hide_nodes: Array[MeshInstance3D] = []
+var _merged_nodes: Array[MeshInstance3D] = []
 
 var _seat_count: int = 4
 var _acting_index: int = -1
@@ -88,6 +94,7 @@ func _ready() -> void:
 	_build_wall_art()
 	_build_decor()
 	set_player_count(4)
+	_merge_static_boxes()
 
 
 func set_player_count(count: int) -> void:
@@ -350,7 +357,8 @@ func _build_room_shell() -> void:
 	add_child(cool_fill)
 
 	# Warm lamp over the card table, with pixelated shadows from the low-res shadow atlas.
-	var table_spot := OmniLight3D.new()
+	_table_spot = OmniLight3D.new()
+	var table_spot: OmniLight3D = _table_spot
 	table_spot.name = "Warm card table light"
 	table_spot.position = Vector3(0.0, 4.55, 0.0)
 	table_spot.light_color = Color("ffc674")
@@ -1292,6 +1300,17 @@ func _add_mesh(parent: Node3D, node_name: String, mesh: Mesh, pos: Vector3, colo
 	instance.name = node_name
 	instance.mesh = mesh
 	instance.position = pos
+	instance.material_override = _shared_box_material(color, emission)
+	parent.add_child(instance)
+	return instance
+
+
+## One shared material per color and glow, so hundreds of boxes do not each
+## create their own material.
+func _shared_box_material(color: Color, emission: float = 0.0) -> StandardMaterial3D:
+	var key: String = "%s|%.2f" % [color.to_html(false), emission]
+	if _box_materials.has(key):
+		return _box_materials[key]
 	var material := StandardMaterial3D.new()
 	material.albedo_color = color
 	material.roughness = 0.92
@@ -1300,6 +1319,85 @@ func _add_mesh(parent: Node3D, node_name: String, mesh: Mesh, pos: Vector3, colo
 		material.emission_enabled = true
 		material.emission = color
 		material.emission_energy_multiplier = emission
-	instance.material_override = material
-	parent.add_child(instance)
-	return instance
+	_box_materials[key] = material
+	return material
+
+
+## Combines the static box decor into one mesh per color (one draw call per
+## color instead of hundreds). Characters, chairs and chip stacks under
+## "Seats", "ChipStacks" and the menu preview stay separate. Boxes under
+## "CampusCrowd" are merged into their own meshes so low quality can hide them.
+func _merge_static_boxes() -> void:
+	var groups: Dictionary = {}
+	_collect_static_boxes(self, Transform3D.IDENTITY, false, groups)
+	if groups.is_empty():
+		return
+	var holder := Node3D.new()
+	holder.name = "MergedStatic"
+	add_child(holder)
+	for key in groups.keys():
+		var entry: Dictionary = groups[key]
+		var instances: Array = entry["instances"]
+		if instances.is_empty():
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for item in instances:
+			var src: MeshInstance3D = item["node"]
+			st.append_from(src.mesh, 0, item["xform"])
+		var merged_mesh: Mesh = st.commit()
+		var node := MeshInstance3D.new()
+		node.name = "Merged_%s" % str(key).validate_node_name()
+		node.mesh = merged_mesh
+		node.material_override = entry["material"]
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if low_quality else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		holder.add_child(node)
+		_merged_nodes.append(node)
+		if bool(entry["low_hide"]):
+			_low_hide_nodes.append(node)
+			node.visible = not low_quality
+		for item in instances:
+			var src: MeshInstance3D = item["node"]
+			if is_instance_valid(src):
+				src.get_parent().remove_child(src)
+				src.queue_free()
+
+
+func _collect_static_boxes(node: Node, xform: Transform3D, low_hide: bool, groups: Dictionary) -> void:
+	for child in node.get_children():
+		var child_name: String = str(child.name)
+		if child_name == "Seats" or child_name == "ChipStacks" or child_name == "PreviewCharacter" or child_name == "MergedStatic":
+			continue
+		var child_xform: Transform3D = xform
+		if child is Node3D:
+			child_xform = xform * (child as Node3D).transform
+		var hide_branch: bool = low_hide or child_name == "CampusCrowd"
+		if child is MeshInstance3D and child.get_child_count() == 0:
+			var mi: MeshInstance3D = child as MeshInstance3D
+			if mi.mesh is BoxMesh and mi.material_override is StandardMaterial3D and mi.visible:
+				var mat: StandardMaterial3D = mi.material_override as StandardMaterial3D
+				var glow: float = mat.emission_energy_multiplier if mat.emission_enabled else 0.0
+				var key: String = "%s_%s_%s" % [mat.albedo_color.to_html(false), ("%.2f" % glow).replace(".", "_"), "low" if hide_branch else "base"]
+				if not groups.has(key):
+					groups[key] = {"material": mat, "instances": [], "low_hide": hide_branch}
+				(groups[key]["instances"] as Array).append({"node": mi, "xform": child_xform})
+				continue
+		_collect_static_boxes(child, child_xform, hide_branch, groups)
+
+
+## Applies a quality level to the room: low turns off the table lamp shadow,
+## hides the decorative lamps and the background crowd.
+func apply_quality(low: bool) -> void:
+	low_quality = low
+	if _table_spot != null and is_instance_valid(_table_spot):
+		_table_spot.shadow_enabled = not low
+	for entry in _lamp_lights:
+		var light: OmniLight3D = entry["light"]
+		if light != null and is_instance_valid(light):
+			light.visible = not low
+	for node in _low_hide_nodes:
+		if node != null and is_instance_valid(node):
+			node.visible = not low
+	for node in _merged_nodes:
+		if node != null and is_instance_valid(node):
+			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if low else GeometryInstance3D.SHADOW_CASTING_SETTING_ON

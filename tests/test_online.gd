@@ -167,6 +167,43 @@ func _run() -> void:
 	_check_same_as_host("first snapshot c1", host, c1)
 	_check_same_as_host("first snapshot c2", host, c2)
 
+	# Chat: the host line reaches both clients with the right seat in their view;
+	# a client line reaches the host and the other client and is shown once.
+	var host_chat: Array = []
+	var c1_chat: Array = []
+	var c2_chat: Array = []
+	host.chat_received.connect(func(seat: int, text: String) -> void: host_chat.append([seat, text]))
+	c1.chat_received.connect(func(seat: int, text: String) -> void: c1_chat.append([seat, text]))
+	c2.chat_received.connect(func(seat: int, text: String) -> void: c2_chat.append([seat, text]))
+	check(host.send_chat("  hello table  "), "host sends a chat line")
+	_pump([host, c1, c2], 0.3)
+	expect_eq(host_chat.size(), 1, "host sees its own chat once")
+	expect_eq(c1_chat.size(), 1, "client 1 gets the host chat once")
+	if c1_chat.size() == 1:
+		expect_eq(int(c1_chat[0][0]), 2, "host chat is seat 2 in client 1's view")
+		expect_eq(str(c1_chat[0][1]), "hello table", "host chat arrives cleaned")
+	expect_eq(c2_chat.size(), 1, "client 2 gets the host chat once")
+	if c2_chat.size() == 1:
+		expect_eq(int(c2_chat[0][0]), 1, "host chat is seat 1 in client 2's view")
+	host_chat.clear()
+	c1_chat.clear()
+	c2_chat.clear()
+	check(c1.send_chat("my deal"), "client 1 sends a chat line")
+	_pump([host, c1, c2], 0.3)
+	expect_eq(host_chat.size(), 1, "host gets the client chat once")
+	if host_chat.size() == 1:
+		expect_eq(int(host_chat[0][0]), 1, "client 1 chat is seat 1 on the host")
+		expect_eq(str(host_chat[0][1]), "my deal", "client chat arrives at the host")
+	expect_eq(c2_chat.size(), 1, "client 2 gets client 1's chat once")
+	if c2_chat.size() == 1:
+		expect_eq(int(c2_chat[0][0]), 2, "client 1 chat is seat 2 in client 2's view")
+	expect_eq(c1_chat.size(), 1, "client 1 sees its own chat exactly once")
+	if c1_chat.size() == 1:
+		expect_eq(int(c1_chat[0][0]), 0, "own chat is seat 0 for the sender")
+	check(not c1.send_chat("too fast"), "a second chat inside 2 seconds is ignored")
+	check(not c1.send_chat("   "), "blank chat is ignored")
+	expect_eq(OnlineSession.clean_chat("a\nb"), "a b", "newlines turn into spaces")
+
 	# Client 1 tries to act out of turn: the host ignores it.
 	var phase_before: String = hc.phase
 	c1.controller.human_fold()

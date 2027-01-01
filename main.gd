@@ -65,6 +65,7 @@ const DEFAULT_SETTINGS: Dictionary = {
 	"map": DEFAULT_MAP,
 	"hud_scale": 1.0,
 	"win_target": GameController.WIN_TARGET,
+	"quality": "auto",
 }
 
 var controller: GameController
@@ -94,6 +95,12 @@ var _deal_tween: Tween
 var _card_flight_tweens: Array[Tween] = []
 var _showdown_tween: Tween
 var _settings: Dictionary = {}
+var quality_level: String = "high"
+var _touch_mode: bool = false
+var _look_touch_id: int = -1
+## Seconds the human dealer may think before the game acts for them.
+var dealer_idle_timeout: float = 360.0
+var _dealer_idle: float = 0.0
 
 var _animation_epoch: int = 0
 var _dealing_active: bool = false
@@ -106,6 +113,7 @@ var _showdown_result: Dictionary = {}
 
 
 func _ready() -> void:
+	_touch_mode = _detect_touch()
 	_load_settings()
 	_build_world_viewport()
 	_build_audio_and_timer()
@@ -125,6 +133,7 @@ func _ready() -> void:
 	hud.online_join_requested.connect(_on_online_join_requested)
 	hud.online_start_requested.connect(_on_online_start_requested)
 	hud.online_leave_requested.connect(_on_online_leave_requested)
+	hud.chat_submitted.connect(_on_chat_submitted)
 	hud.apply_settings(_settings)
 
 	_connect_controller()
@@ -153,6 +162,7 @@ func _process(delta: float) -> void:
 		online_session.update(delta)
 	_sync_card_camera()
 	_update_hud_world_overlays()
+	_update_dealer_idle(delta)
 
 
 ## Keeps the native-resolution card pass locked to the seated/showdown camera.
@@ -237,7 +247,22 @@ func _update_hud_world_overlays() -> void:
 				"show_verdict": bool(slot_info["verdict_stamped"]),
 			})
 
-	hud.update_world_overlays(bot_markers, showdown_markers)
+	var chat_markers: Array = []
+	if hud != null and not _showdown_active and controller != null and room != null:
+		var bubbles: Dictionary = hud.get_active_bot_bubbles()
+		for seat_key in bubbles.keys():
+			var seat_i: int = int(seat_key)
+			if seat_i < 1 or seat_i >= controller.players.size():
+				continue
+			var bubble_world: Vector3 = room.get_bot_plate_world_position(seat_i) + Vector3(0.0, 0.62, 0.0)
+			if cam.is_position_behind(bubble_world):
+				continue
+			var bubble_vp: Vector2 = cam.unproject_position(bubble_world)
+			if bubble_vp.x < 0.0 or bubble_vp.x > vp_size.x or bubble_vp.y < 0.0 or bubble_vp.y > vp_size.y:
+				continue
+			chat_markers.append({"seat": seat_i, "screen_pos": bubble_vp * scale_xy, "text": str(bubbles[seat_key])})
+	chat_markers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["seat"]) < int(b["seat"]))
+	hud.update_world_overlays(bot_markers, showdown_markers, chat_markers)
 
 
 ## Loads a playable location (map) into the pixel world viewport. Safe to call
@@ -258,7 +283,9 @@ func _load_map(map_id: String) -> void:
 	room.name = "Room"
 	world_viewport.add_child(room)
 	world_viewport.move_child(room, 0)
-	room.reduced_motion = bool(_settings.get("reduced_motion", false))
+	room.reduced_motion = bool(_settings.get("reduced_motion", false)) or quality_level == "low"
+	if room.has_method("apply_quality"):
+		room.apply_quality(quality_level == "low")
 	if audio != null:
 		audio.set_ambience_mode("campus" if map_id == MAP_TERRACE else "room")
 	if controller != null and controller.players.size() > 0:
@@ -325,6 +352,7 @@ func _on_start_game_requested(profile: Dictionary) -> void:
 	_load_map(map_id)
 	if room != null:
 		room.clear_preview_character()
+	_dealer_idle = 0.0
 	controller.set_win_target(win_target_value)
 	controller.start_match(seats, 0, player_name, character, _pick_bot_ids(seats, character))
 
@@ -399,6 +427,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
+	if _touch_mode and view != null:
+		if _handle_touch_look(event):
+			get_viewport().set_input_as_handled()
+			return
 	if view != null and (event is InputEventMouseMotion or event is InputEventMouseButton):
 		view.handle_pointer_event(event)
 
@@ -1452,6 +1484,7 @@ func _on_online_create_requested(profile: Dictionary) -> void:
 	online_session.lobby_updated.connect(_on_online_lobby_updated)
 	online_session.game_ready.connect(_on_online_game_ready)
 	online_session.connection_lost.connect(_on_online_connection_lost)
+	online_session.chat_received.connect(_on_chat_received)
 	var host_relay: Relay = online_relay_override if online_relay_override != null else SupabaseRelay.new()
 	online_session.setup_host(host_relay, profile)
 	controller.action_hook = Callable(online_session, "on_human_action")
@@ -1465,6 +1498,7 @@ func _on_online_join_requested(room_code: String, profile: Dictionary) -> void:
 	online_session.lobby_updated.connect(_on_online_lobby_updated)
 	online_session.game_ready.connect(_on_online_game_ready)
 	online_session.connection_lost.connect(_on_online_connection_lost)
+	online_session.chat_received.connect(_on_chat_received)
 	var client_relay: Relay = online_relay_override if online_relay_override != null else SupabaseRelay.new()
 	online_session.setup_client(client_relay, room_code, profile)
 
@@ -1561,17 +1595,123 @@ func _leave_online() -> void:
 
 
 # ---------------------------------------------------------------------------
+# Phone support, quality levels, dealer idle timer and chat wiring
+# ---------------------------------------------------------------------------
+
+## True on phones and on touch-first browsers (the web export checks the
+## browser touch support; desktop builds keep mouse and Esc controls).
+func _detect_touch() -> bool:
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var jb: Object = Engine.get_singleton("JavaScriptBridge")
+		var result: Variant = jb.call("eval", "(navigator.maxTouchPoints||0) > 0 || ('ontouchstart' in window)", true)
+		return bool(result)
+	return OS.has_feature("mobile")
+
+
+## Auto quality: weak phones (2 GB memory or 2 cores or less) get Low.
+func _is_weak_device() -> bool:
+	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
+		var jb: Object = Engine.get_singleton("JavaScriptBridge")
+		var result: Variant = jb.call("eval", "((navigator.deviceMemory||4) <= 2) || ((navigator.hardwareConcurrency||4) <= 2)", true)
+		return bool(result)
+	return false
+
+
+## Resolves Auto / Low / High and applies it to the room, shadows, idle motion
+## and frame cap. Low is for weak phones, High for strong phones and desktop.
+func _apply_quality(mode: String, reduced: bool) -> void:
+	var level: String = mode
+	if level != "low" and level != "high":
+		level = "low" if _is_weak_device() else "high"
+	quality_level = level
+	var low: bool = level == "low"
+	if room != null and is_instance_valid(room) and room.has_method("apply_quality"):
+		room.apply_quality(low)
+	if world_viewport != null:
+		world_viewport.positional_shadow_atlas_size = 0 if low else 1024
+	if view != null:
+		view.reduced_motion = reduced or low
+		view.touch_look_enabled = _touch_mode
+	if room != null and is_instance_valid(room) and "reduced_motion" in room:
+		room.reduced_motion = reduced or low
+	Engine.max_fps = 30 if low else 0
+
+
+## Dealer idle timer: if the human dealer does not answer for
+## dealer_idle_timeout seconds, the game acts for them so the round ends.
+## Only the host (or a local single-player match) runs the timer.
+func _update_dealer_idle(delta: float) -> void:
+	if controller == null:
+		return
+	if _dealing_active or _showdown_animating:
+		_dealer_idle = 0.0
+		return
+	if online_session != null and not online_session.is_host:
+		_dealer_idle = 0.0
+		return
+	if hud != null and (hud.is_main_menu_open() or hud.is_menu_open()):
+		return
+	if not controller.human_dealer_pending():
+		_dealer_idle = 0.0
+		return
+	_dealer_idle += delta
+	if _dealer_idle >= dealer_idle_timeout:
+		_dealer_idle = 0.0
+		controller.auto_resolve_idle_dealer()
+
+
+## One-finger drag on the 3D view turns the camera. Drags that start on a HUD
+## button, slider or text box are left to that control. Returns true when the
+## drag was used for looking.
+func _handle_touch_look(event: InputEvent) -> bool:
+	if event is InputEventScreenTouch:
+		var touch: InputEventScreenTouch = event as InputEventScreenTouch
+		if touch.pressed:
+			if hud != null and hud.is_touch_on_control(touch.position):
+				_look_touch_id = -1
+			else:
+				_look_touch_id = touch.index
+		elif touch.index == _look_touch_id:
+			_look_touch_id = -1
+		return false
+	if event is InputEventScreenDrag:
+		var drag: InputEventScreenDrag = event as InputEventScreenDrag
+		if drag.index == _look_touch_id and drag.index >= 0:
+			if _dealing_active or _showdown_animating:
+				return false
+			view.handle_screen_drag(drag.relative)
+			return true
+	return false
+
+
+func _on_chat_submitted(text: String) -> void:
+	if online_session != null and online_session.started:
+		online_session.send_chat(text)
+		return
+	if hud != null:
+		hud.show_chat_bubble(0, text)
+
+
+func _on_chat_received(local_seat: int, text: String) -> void:
+	if hud != null:
+		hud.show_chat_bubble(local_seat, text)
+
+
+# ---------------------------------------------------------------------------
 # Settings and persistence
 # ---------------------------------------------------------------------------
 
 func _load_settings() -> void:
 	_settings = DEFAULT_SETTINGS.duplicate(true)
 	var config := ConfigFile.new()
-	if config.load(SETTINGS_PATH) != OK:
-		return
-	for key in DEFAULT_SETTINGS.keys():
-		if config.has_section_key("settings", key):
-			_settings[key] = config.get_value("settings", key, DEFAULT_SETTINGS[key])
+	var loaded: bool = config.load(SETTINGS_PATH) == OK
+	if loaded:
+		for key in DEFAULT_SETTINGS.keys():
+			if config.has_section_key("settings", key):
+				_settings[key] = config.get_value("settings", key, DEFAULT_SETTINGS[key])
+	# Phones start with a bigger HUD so text and buttons stay easy to read.
+	if _touch_mode and not (loaded and config.has_section_key("settings", "hud_scale")):
+		_settings["hud_scale"] = 1.25
 
 
 func _save_settings() -> void:
@@ -1604,6 +1744,8 @@ func _apply_settings(settings: Dictionary, save: bool = true) -> void:
 		audio.set_room_volume(float(_settings.get("room_volume", AudioScript.DEFAULT_ROOM_VOLUME)))
 	if hud != null:
 		hud.set_hud_scale(float(_settings.get("hud_scale", 1.0)))
+		hud.set_touch_mode(_touch_mode)
+	_apply_quality(str(_settings.get("quality", "auto")), reduced)
 	if controller != null:
 		controller.set_win_target(int(_settings.get("win_target", GameController.WIN_TARGET)))
 	# The 3D pixelation is fixed by PIXEL_SHRINK and intentionally not a setting.

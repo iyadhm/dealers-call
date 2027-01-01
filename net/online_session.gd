@@ -8,6 +8,8 @@ extends RefCounted
 signal lobby_updated(info: Dictionary)
 signal game_ready(info: Dictionary)
 signal connection_lost(reason: String)
+## A chat line to show above a seat (0 = you, 1.. = the other seats in your view).
+signal chat_received(local_seat: int, text: String)
 
 const CODE_LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const CODE_LENGTH := 5
@@ -16,6 +18,8 @@ const PEER_TIMEOUT := 7.0
 const LOBBY_INTERVAL := 1.0
 const SNAPSHOT_RESEND_INTERVAL := 1.5
 const PROTOCOL_VERSION := 1
+const CHAT_MAX_LEN := 40
+const CHAT_MIN_INTERVAL := 2.0
 
 var relay: Relay = null
 var controller: GameController = null
@@ -43,6 +47,8 @@ var _closed: bool = false
 var _host_seen: float = 0.0
 var _waiting_host: bool = false
 var _client_players: Array = []
+var _chat_last: Dictionary = {}
+var _last_chat_sent: float = -100.0
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +71,8 @@ func setup_host(relay_in: Relay, host_profile: Dictionary, room_code: String = "
 		"human": true,
 		"index": 0,
 	}]
+	_chat_last.clear()
+	_last_chat_sent = -100.0
 	_status = "Opening room %s..." % code
 	_wire_relay()
 	relay.connect_room("", code)
@@ -77,6 +85,8 @@ func setup_client(relay_in: Relay, room_code: String, client_profile: Dictionary
 	code = room_code.strip_edges().to_upper()
 	peer_id = fixed_peer_id if fixed_peer_id != "" else _load_peer_id()
 	map_id = str(profile.get("map", "terrace"))
+	_chat_last.clear()
+	_last_chat_sent = -100.0
 	_status = "Connecting to room %s..." % code
 	_wire_relay()
 	relay.connect_room("", code)
@@ -295,6 +305,8 @@ func _host_message(t: String, msg: Dictionary) -> void:
 			_on_client_act(str(msg.get("id", "")), msg)
 		"bye":
 			_on_client_bye(str(msg.get("id", "")))
+		"chat":
+			_on_client_chat(str(msg.get("id", "")), msg)
 
 
 func _on_hello(msg: Dictionary) -> void:
@@ -356,6 +368,67 @@ func _on_client_act(from: String, msg: Dictionary) -> void:
 		return
 	if controller.apply_seat_action(index, action, arg):
 		_dirty = true
+
+
+## Client chat arrives at the host. The host cleans the text, allows one
+## message per seat every CHAT_MIN_INTERVAL seconds, shows it locally and
+## re-sends it with the seat number so every player sees the right bubble.
+func _on_client_chat(from: String, msg: Dictionary) -> void:
+	if not started or controller == null:
+		return
+	var seat: Dictionary = _find_seat(from)
+	if seat.is_empty() or bool(seat.get("host", false)):
+		return
+	seat["last_seen"] = _time
+	var index: int = int(seat.get("index", 0))
+	var clean: String = clean_chat(str(msg.get("text", "")))
+	if clean == "":
+		return
+	if _time - float(_chat_last.get(index, -100.0)) < CHAT_MIN_INTERVAL:
+		return
+	_chat_last[index] = _time
+	chat_received.emit(index, clean)
+	_broadcast_chat(from, index, clean)
+
+
+## Sends a chat line for the local player (host or client). Empty text and
+## messages sent too fast are ignored. The bubble for your own seat appears
+## right away; other players get it through the host.
+func send_chat(text: String) -> bool:
+	if _closed or not started:
+		return false
+	var clean: String = clean_chat(text)
+	if clean == "":
+		return false
+	if _time - _last_chat_sent < CHAT_MIN_INTERVAL:
+		return false
+	_last_chat_sent = _time
+	chat_received.emit(0, clean)
+	if is_host:
+		_broadcast_chat(peer_id, 0, clean)
+	else:
+		relay.send_message({"t": "chat", "id": peer_id, "text": clean})
+	return true
+
+
+func _broadcast_chat(from_peer: String, seat_index: int, text: String) -> void:
+	relay.send_message({"t": "chat", "v": PROTOCOL_VERSION, "from": from_peer, "seat": seat_index, "text": text})
+
+
+## Cleans a chat line: trim, keep it on one line, remove control characters
+## and cut it to CHAT_MAX_LEN characters. Returns "" when nothing is left.
+static func clean_chat(text: String) -> String:
+	var out: String = ""
+	for i in range(text.length()):
+		var code: int = text.unicode_at(i)
+		if code < 32 or code == 127:
+			out += " "
+		else:
+			out += text.substr(i, 1)
+	out = out.strip_edges()
+	if out.length() > CHAT_MAX_LEN:
+		out = out.substr(0, CHAT_MAX_LEN).strip_edges()
+	return out
 
 
 func _on_client_bye(from: String) -> void:
@@ -421,6 +494,19 @@ func _client_message(t: String, msg: Dictionary) -> void:
 				game_ready.emit({"map": map_id, "code": code, "role": "client", "view_seat": _view_seat})
 			if controller != null:
 				controller.apply_snapshot(msg)
+		"chat":
+			# Only the host's copy carries a seat number; raw client copies are skipped.
+			if not started or not msg.has("seat") or controller == null:
+				return
+			var chat_text: String = clean_chat(str(msg.get("text", "")))
+			var seat_total: int = controller.players.size()
+			if chat_text == "" or seat_total <= 0:
+				return
+			var host_seat: int = clampi(int(msg.get("seat", -1)), 0, seat_total - 1)
+			var local_seat: int = posmod(host_seat - _view_seat, seat_total)
+			if local_seat == 0:
+				return
+			chat_received.emit(local_seat, chat_text)
 		"reject":
 			if str(msg.get("to", "")) != peer_id:
 				return
@@ -498,7 +584,7 @@ func _on_message(msg: Dictionary) -> void:
 			return
 		_host_message(t, msg)
 	else:
-		if t == "lobby" or t == "snap" or t == "reject":
+		if t == "lobby" or t == "snap" or t == "reject" or t == "chat":
 			_client_message(t, msg)
 
 

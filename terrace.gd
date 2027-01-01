@@ -39,6 +39,7 @@ func _ready() -> void:
 	_build_crowd()
 	_build_seats()
 	set_player_count(4)
+	_merge_static_boxes()
 
 
 # ---------------------------------------------------------------------------

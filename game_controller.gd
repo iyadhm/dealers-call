@@ -1253,6 +1253,39 @@ func set_seat_human(index: int, value: bool) -> void:
 		_log("%s left the table; a bot takes the seat." % players[index].name)
 
 
+## True when a human dealer owes an answer: the dealer choice (double or go
+## out) or the reply to a deal request. The main scene uses this for the idle
+## timer that ends a stuck dealer turn.
+func human_dealer_pending() -> bool:
+	if players.is_empty() or dealer_index < 0 or dealer_index >= players.size():
+		return false
+	if phase == PHASE_DEALER_CHOICE:
+		var dealer: Seat = players[dealer_index]
+		return dealer.human and not dealer.eliminated and not dealer.folded
+	if phase == PHASE_OFFER_RESPONSE:
+		return players[dealer_index].human and not pending_offer.is_empty()
+	return false
+
+
+## Idle fallback when the dealer does not answer: the dealer goes out (dealer
+## choice) or refuses the request (offer reply), so the round can move on.
+## Returns true when an action was applied.
+func auto_resolve_idle_dealer() -> bool:
+	if not human_dealer_pending():
+		return false
+	if phase == PHASE_DEALER_CHOICE:
+		if seat_go_out(dealer_index):
+			_log("%s did not answer in time and goes out." % players[dealer_index].name)
+			return true
+		return false
+	if phase == PHASE_OFFER_RESPONSE:
+		if seat_respond_offer(dealer_index, false):
+			_log("%s did not answer in time; the request is refused." % players[dealer_index].name)
+			return true
+		return false
+	return false
+
+
 ## Host side: builds what one seat may see. Other hands are sent as zeroes
 ## (face-down placeholders) until they are revealed at showdown.
 func get_snapshot(view_seat: int) -> Dictionary:

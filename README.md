@@ -84,8 +84,10 @@ Input | Action |
 --- | --- |
 Mouse | Click HUD buttons (the game starts with a free, visible cursor) |
 `Esc` | Grab the mouse for look mode / free the cursor again / close the menu |
-Mouse (look mode) | Look around from your seat |
+Mouse (look mode) | Look around from your seat (up to 55° to each side, not behind) |
 Hold Right Mouse (look mode) | Lean in over the table |
+One-finger drag on the game view (phone) | Look around from your seat (same limit) |
+Tap `Chat` | Open a small chat box; your message shows in a bubble under the top bar, other players' messages show above their heads |
 `D` / `O` | Double / Out (as dealer) |
 `T` / `F` | Take Dealer / Fold (during takeover) |
 `A` | Request Deal (uses the offer amount shown) |
@@ -96,8 +98,25 @@ Hold Right Mouse (look mode) | Lean in over the table |
 The game starts with a free cursor, so the **Menu** button and the action buttons work at once (also when the
 window opens unfocused from the editor). Press `Esc` to capture the mouse and look around; `Esc` again frees it.
 The Menu offers 3–5 seat new matches, mouse sensitivity, sound volume and mute, room sound (ambience + music),
-**HUD size** (100% / 125% / 150%), invert-Y, reduced camera motion, How to Play, Close Menu and Main Menu.
-Settings persist in `user://dealers_call_settings.cfg`.
+**Graphics quality** (Auto / Low / High), **HUD size** (100% / 125% / 150%), invert-Y, reduced camera motion,
+How to Play, Close Menu and Main Menu. Settings persist in `user://dealers_call_settings.cfg`.
+
+**Phones and quality.** On a touch browser the HUD starts at 125%, the Esc hints become `DRAG TO LOOK`, and in
+portrait a `TURN YOUR PHONE SIDEWAYS` screen shows. **Auto** picks Low for weak phones (2 GB memory or 2 cores or
+less) and High for the rest; you can force Low or High in the Menu. Low turns off shadows and the observatory
+decorative lamps, hides the background crowd, stops idle motion and caps at 30 frames per second. High keeps
+shadows, all lamps and 60 frames per second. The web build draws at window size, not at the phone pixel density
+(`allow_hidpi=false`), and static room boxes are merged into one mesh per color: Campus Terrace goes from about
+2,500 mesh parts to about 540, the Observatory from about 550 to about 300.
+
+**Dealer timeout.** If the human dealer does not answer for 6 minutes (the dealer choice, or the reply to a deal
+request), the game acts for the dealer: the dealer goes out, or the request is refused. Then the round moves on.
+In online play only the host runs this timer.
+
+**Chat.** The `Chat` button in the top bar opens a small text box (40 characters, one message every 2 seconds).
+The message shows for 4 seconds in a bubble above the other players' heads; your own message shows under the top
+bar. In online play the host checks the text and shares it with all players, so each bubble lands on the right seat.
+Chat uses the public room channel: anyone with the room code can read it. No chat is kept after it disappears.
 
 ### HUD readability
 
@@ -193,6 +212,7 @@ Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/tes
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_scene.gd
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_online.gd
 Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_online_scene.gd
+Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/test_new_features.gd
 ```
 
 Add `-- --live` to `test_online.gd` to also check the real Supabase Realtime connection with a host and a guest
